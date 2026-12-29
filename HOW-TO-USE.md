@@ -38,14 +38,9 @@ Open `index.html` in a browser and scroll.
 ## Good to know
 - The laptop is kept awake only while work is running. Closing the lid may still put it to sleep.
 - It stops by itself on battery (unless you allow it) and when less than 5 GB of disk space is left.
-- A finished chapter needs roughly 110 MB.
+- A finished chapter needs roughly 110-180 MB, more when there is a lot of talking.
 - If the window reports a problem, look at `panel-error.log` and `Library\<novel>\picture-worker.log`.
 
 ## First-time setup (already done on this laptop)
-Python 3.12, then in this folder:
-
-    python -m venv .venv
-    .venv\Scripts\python -m pip install -r requirements.txt -r requirements-models.txt
-
-The two models go in `models\` (revisions and checksums are in `examples\`), both Apache 2.0:
-`OpenVINO/FLUX.2-klein-4B-int4-ov` for pictures and `OpenVINO/Qwen3-8B-int4-ov` for planning.
+On another computer: put the model files from the release in a folder called `model-parts` here, then double-click
+**Setup.cmd**. It needs Python 3.12. To check the models at any time: `.venv\Scripts\python models_setup.py check`.

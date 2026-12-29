@@ -1,3 +1,5 @@
+> **Outdated.** This describes the first prototype. Use [README.md](README.md) and [HOW-TO-USE.md](HOW-TO-USE.md).
+
 # Motion Webtoon Studio — EXPERIMENTAL local story test
 **This is not the final autonomous modern-manhwa generator.** It is a usable local checkpoint and motion-reader test build. You can test one original or authorized TXT/MD story immediately if Python/Pillow are already available. It produces simple procedural illustrations, not professional neural manhwa art. The full-color sample included under `preview` uses original separately designed art, not locally generated neural art.
 

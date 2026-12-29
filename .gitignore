@@ -25,3 +25,5 @@ exports/
 *.log
 Library/
 panel-error.log
+model-parts/
+release-files/
