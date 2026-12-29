@@ -38,11 +38,15 @@ def scene_schema(usable):
     return {'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}
 
 
+REJECTED = '\nYour last answer was rejected: '
+def varied(prompt): return REJECTED in prompt # a retry must not simply repeat the same answer
+
+
 def ask(model, prompt, schema, check):
     """check(answer, last) may be stricter about taste before the last try than on it."""
     problem = None
     for attempt in range(TRIES):
-        try: return check(json.loads(model(prompt if problem is None else f'{prompt}\nYour last answer was rejected: {problem}. Correct it.', schema)), attempt == TRIES - 1)
+        try: return check(json.loads(model(prompt if problem is None else f'{prompt}{REJECTED}{problem}. Correct it.', schema)), attempt == TRIES - 1)
         except (ValueError, KeyError, TypeError, AttributeError) as e: problem = str(e)[:300]
     raise PlanError(f'The planner could not produce a valid plan: {problem}')
 
@@ -61,6 +65,15 @@ def sentences(value, limit, what):
 PEOPLE = re.compile(r'\b(people|person|man|men|woman|women|boy|girl|child|children|slaves?|soldiers?|guards?|crowds?|figures?|bodies|corpses?|warriors?|villagers?|travell?ers?|creatures?|monsters?)\b', re.I)
 
 
+def scenery(text):
+    """Locations are painted empty, so drop just the parts that mention anyone."""
+    kept = []
+    for s in re.split(r'(?<=[.!?])\s+', text):
+        parts = [p.strip(' .!?') for p in s.split(',') if not PEOPLE.search(p)]
+        if any(parts): kept.append(', '.join(p for p in parts if p) + '.')
+    return ' '.join(kept)
+
+
 def merge_found(bible, found):
     out = copy.deepcopy(bible); added = {'characters': [], 'locations': []}; wearing = out.setdefault('wearing', {})
     def color(x, *names):
@@ -74,8 +87,7 @@ def merge_found(bible, found):
     for x in found['locations']:
         name = bounded(x['name'], 30, 'name'); key = key_for(name)
         if key in out['locations']: continue
-        description = sentences(x['description'], 280, 'description'); someone = PEOPLE.search(description)
-        if someone: raise ValueError(f'location {name} must be empty scenery, but it mentions "{someone[0]}"')
+        description = scenery(sentences(x['description'], 280, 'description')) or name + '.'
         out['locations'][key] = {'name': name, 'description': description}; added['locations'].append(key)
     for x in found['characters']:
         name = bounded(x['name'], 40, 'name'); key = key_for(name)
@@ -159,7 +171,8 @@ def local_model(folder, device='GPU'):
     from pathlib import Path
     pipe = genai.LLMPipeline(str(folder), device, CACHE_DIR=str(Path(folder).parent / 'openvino-cache'))
     def run(prompt, schema):
-        config = genai.GenerationConfig(); config.max_new_tokens = 2000; config.do_sample = False
+        config = genai.GenerationConfig(); config.max_new_tokens = 2000; config.do_sample = varied(prompt)
+        if config.do_sample: config.temperature = .7; config.top_p = .9; config.rng_seed = len(prompt)
         config.structured_output_config = genai.StructuredOutputConfig(json_schema=json.dumps(schema))
         return re.sub(r'(?s)^.*?</think>', '', str(pipe.generate(prompt, config))).strip()
     return run

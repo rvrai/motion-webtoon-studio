@@ -33,6 +33,10 @@ class Planner(unittest.TestCase):
 
     def test_stubborn_repeat_does_not_lose_the_chapter(self): self.assertEqual(len(plan_chapter(GROUPS, new_bible(), Model(FOUND, ONE, ONE, ONE, ONE))[0]['scenes']), 2)
 
+    def test_retry_asks_the_model_to_vary(self):
+        from planner import varied
+        model = Model(FOUND, 'not json', ONE, TWO); plan_chapter(GROUPS, new_bible(), model); self.assertEqual([varied(p) for p, _ in model.calls], [False, False, True, False])
+
     def test_known_people_are_never_redesigned(self):
         bible = self.start(); before = json.dumps(bible['characters'], sort_keys=True)
         _, after, added = plan_chapter(GROUPS, bible, Model({**NONE, 'characters': [{**PERSON, 'name': 'MIRA', 'appearance': 'blonde'}]}, ONE, TWO))
@@ -52,9 +56,10 @@ class Planner(unittest.TestCase):
         _, after, added = plan_chapter(GROUPS, bible, Model({**NONE, 'outfits': [{'character': 'mira', 'label': 'first outfit', 'appearance': 'x', 'clothing': '#777777'}]}, ONE, TWO))
         self.assertEqual(added['characters'], []); self.assertEqual(after['wearing'], {'mira': 'mira'})
 
-    def test_places_with_people_in_them_are_refused(self):
-        crowd = {**FOUND, 'locations': [{'name': 'Camp', 'description': 'frozen camp where slaves are huddled together'}]}; model = Model(crowd, FOUND, ONE, TWO)
-        _, bible, _ = plan_chapter(GROUPS, new_bible(), model); self.assertEqual(list(bible['locations']), ['steel-vault']); self.assertIn('empty', model.calls[1][0])
+    def test_people_are_taken_out_of_places(self):
+        def place(text): return plan_chapter(GROUPS, new_bible(), Model({**FOUND, 'locations': [{'name': 'Steel Vault', 'description': text}]}, ONE, TWO))[1]['locations']['steel-vault']['description']
+        self.assertEqual(place('Frozen camp under tall cliffs, with slaves huddled together. Pale moonlight.'), 'Frozen camp under tall cliffs. Pale moonlight.')
+        self.assertEqual(place('Slaves are huddled together.'), 'Steel Vault.')
 
     def test_cut_off_description_ends_at_a_full_sentence(self):
         long = {**FOUND, 'locations': [{'name': 'Steel Vault', 'description': 'Steel room. Blue light. The scene is set,'}]}
