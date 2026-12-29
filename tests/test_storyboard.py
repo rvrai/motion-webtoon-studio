@@ -42,6 +42,27 @@ class Storyboard(unittest.TestCase):
         self.assertIn('The policeman leans over Mira.', self.prompts[0]); self.assertIn('Nobody is present', self.prompts[1])
         self.assertEqual([b['text'] for p in candidate['pages'] for b in p['dialogue']], ['Mira waited.', 'Run!', 'The wall fell.'])
 
+    def test_finished_pictures_survive_a_failure_and_are_not_redrawn(self):
+        scene = {'location': 'vault', 'characters': ['mira'], 'direction': 'She waits.', 'camera': 'wide', 'mood': 'calm'}; self.board(scene, {**scene, 'direction': 'She runs.'})
+        drawn = []; broken = [True]
+        def artist(prompt, refs, seed): return Image.new('RGB', (512, 640), (90 + len(drawn), 100, 110))
+        def worker(url, req, **k):
+            if 'runs' in req['beat'] and broken[0]: raise ValueError('laptop went to sleep')
+            drawn.append(req['beat']); return render_request(req, self.s.root, self.manifest, self.digest, artist)
+        def go():
+            with patch.object(local_engine, 'request_local_json', worker), self.assertRaises(ValueError) as e: prepare_auto_chapter(self.s, 1, image_worker_url=URL, scene_manifest=self.manifest, scene_digest=self.digest)
+            return str(e.exception)
+        self.assertIn('sleep', go()); broken[0] = False; self.assertIn('review and approve', go())
+        self.assertEqual(drawn, ['She waits.', 'She runs.']); self.assertEqual(list((self.s.root / 'cache').glob('*')), [])
+
+    def test_damaged_saved_picture_is_redrawn(self):
+        scene = {'location': 'vault', 'characters': [], 'direction': 'Dust falls.', 'camera': 'wide', 'mood': 'calm'}; self.board(scene, scene)
+        req = {}
+        with patch.object(local_engine, 'request_local_json', side_effect=lambda u, r, **k: req.update(r) or (_ for _ in ()).throw(ValueError('stop'))), self.assertRaises(ValueError):
+            prepare_auto_chapter(self.s, 1, image_worker_url=URL, scene_manifest=self.manifest, scene_digest=self.digest)
+        atomic(self.s.root / 'cache' / (sha(canonical([URL, req, self.digest])) + '.json'), b'{"schema":"broken"')
+        self.assertEqual(len(self.draw()['pages']), 2)
+
     def test_storyboard_that_does_not_fit_is_refused_before_drawing(self):
         good = {'location': 'vault', 'characters': [], 'direction': 'x', 'camera': 'wide', 'mood': 'calm'}
         for board in ([good], [good, {**good, 'location': 'moon'}], [good, {**good, 'characters': ['nobody']}], [good, {**good, 'camera': 'up'}], [good, {**good, 'mood': 'odd'}], [good, {**good, 'direction': 'x' * 501}]):

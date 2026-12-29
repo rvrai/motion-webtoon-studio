@@ -254,7 +254,12 @@ def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=
     if not subjects and prior:subjects=[prior]
     subjects=(subjects if cast is None else cast)[:2]
     req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'speaker':beat['speaker'],'context':context,'mood':mood,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
-    res=request_local_json(url,req,timeout=timeout,max_response=12*1024*1024)
+    # Keep each finished picture until its chapter is staged, so an interruption never repeats work.
+    saved=s.root/'cache'/(sha(canonical([url,req,scene_digest]))+'.json')
+    try:res=json.loads(saved.read_text(encoding='utf-8'))
+    except (OSError,ValueError):res=None
+    fresh=not isinstance(res,dict)
+    if fresh:res=request_local_json(url,req,timeout=timeout,max_response=12*1024*1024)
     if res.get('schema')!='motion-webtoon-image-v1' or res.get('identity_digest')!=s.meta('identity_digest') or not isinstance(res.get('layers'),list) or not 1<=len(res['layers'])<=6:raise ValueError('Invalid provider image response/provenance')
     layers=[];seen_subjects=[];backgrounds=0;composites=0
     for item in res['layers']:
@@ -302,6 +307,7 @@ def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=
                 seen_subjects.append(cid);layer.update(character_id=cid,character_version=characters[cid]['version'],alt=characters[cid]['name']);ref.update(character_id=cid,character_version=characters[cid]['version'],clothing_version='outfit-v1',accessory_version='accessory-v1',lighting_version='scene-light-v1')
         layers.append((layer,ref))
     if not composites and (backgrounds!=1 or res['layers'][0]['kind']!='background' or sorted(seen_subjects)!=sorted(subjects)):raise ValueError('Missing/duplicate background or character layer')
+    if fresh:atomic(saved,canonical(res)) # only answers that passed every check above are kept
     return layers,(subjects[-1] if subjects else prior)
 
 def design_claim(s,seconds=300):
@@ -421,6 +427,7 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
             if changed!=1:raise ValueError('Candidate checkpoint conflict')
             s.db.execute('COMMIT')
         except BaseException:s.db.execute('ROLLBACK');raise
+        for f in (s.root/'cache').glob('*.json'):f.unlink() # pictures are now in the staged chapter
     if sha(canonical(registry))!=candidate['registry_sha256'] or registry.get('identity_digest')!=s.meta('identity_digest'):raise ValueError('Registry or identity changed')
     _,_,files,_=s._prepare(chapter,{**candidate,'approved':True})
     qa_receipt=None
