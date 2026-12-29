@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 MAX_CHAPTERS=1017
+MAX_PAGES=400
 MAX_STORY=32*1024*1024
 MAX_ASSET=16*1024*1024
 MAX_CHAPTER_MEDIA=192*1024*1024
@@ -27,16 +28,26 @@ def atomic(path:Path,data:bytes):
     finally:
         if os.path.exists(name):os.unlink(name)
 
+_NUMBER_WORD=r'(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)'
+_ROMAN=r'(?-i:(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))'
+_HEADING=re.compile(r'(?im)^[ \t]*(#{1,6}[ \t]*)?(?:(?:chapter|अध्याय)[ \t]+(?:\d+|'+_ROMAN+r'|'+_NUMBER_WORD+r'(?:(?:[ \t]+and)?[ \t-]+'+_NUMBER_WORD+r')*)|prologue|epilogue|interlude)(?![\w-])([^\n]*)$')
+def _headings(text):
+    """Heading lines only. Prose such as "Chapter 3 of the old book was torn." continues in lower case."""
+    for m in _HEADING.finditer(text):
+        rest=m.group(2)
+        if m.group(1) or not rest.strip() or rest.lstrip()[0] in ':.-–—|(' or (rest[0] in ' \t' and not rest.lstrip()[0].islower()):yield m
+
 def split_story(text):
+    text=text.removeprefix('\ufeff')
     if len(text.encode('utf-8'))>MAX_STORY: raise ValueError('Story exceeds 32 MiB')
-    pattern=r'(?im)^\s*(?:#{1,6}\s*)?(?:chapter|अध्याय)\s+\d+[^\n]*$'
-    matches=list(re.finditer(pattern,text))
+    matches=list(_headings(text))
     if not matches:
         if not text.strip():raise ValueError('Story is empty')
         return [('Chapter 1',text.strip())]
     if len(matches)>MAX_CHAPTERS:raise ValueError('Maximum 1017 chapters')
-    if text[:matches[0].start()].strip():raise ValueError('Text before first chapter heading; add it to chapter 1')
-    result=[]
+    front=text[:matches[0].start()].strip()
+    result=[('Front matter',front)] if front else []
+    if len(result)+len(matches)>MAX_CHAPTERS:raise ValueError('Maximum 1017 chapters including front matter')
     for i,m in enumerate(matches):
         body=text[m.end():matches[i+1].start() if i+1<len(matches) else len(text)].strip()
         if not body: raise ValueError(f'Chapter {i+1} is empty')
@@ -188,7 +199,7 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
         registry=json.loads(rp.read_text(encoding='utf-8'))
         # Bind both the plan and character bible to immutable explicit chapter approval.
         if plan.get('registry_sha256')!=sha(canonical(registry)):raise ValueError('Character bible changed; reapproval required')
-        if not isinstance(plan.get('pages'),list) or not 1<=len(plan['pages'])<=40:raise ValueError('Plan needs 1–40 pages')
+        if not isinstance(plan.get('pages'),list) or not 1<=len(plan['pages'])<=MAX_PAGES:raise ValueError(f'Plan needs 1–{MAX_PAGES} pages')
         characters=registry['characters']; scene_assets=registry['assets']
         row=self.db.execute('SELECT title,body FROM chapters WHERE id=?',(chapter,)).fetchone()
         if plan.get('story_sha256')!=sha(canonical([row['title'],row['body']])):raise ValueError('Plan not bound to exact story chapter')
@@ -279,7 +290,7 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
                 if not row or row['token']!=token or row['expires']<=publish_time:raise ValueError('Lease lost before publish')
                 if self.meta('paused')=='1':raise DeliberatePause('Project paused before publish')
                 if final.exists():
-                    old=json.loads((final/'receipt.json').read_text())
+                    old=json.loads((final/'receipt.json').read_text(encoding='utf-8'))
                     if old.get('digest')!=receipt:raise ValueError('Existing chapter has conflicting receipt; inspect manually')
                     # Verify all output bytes, rather than trust a receipt alone.
                     self._verify_chapter(final,receipt)
@@ -294,7 +305,7 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
         if path.is_symlink() or not re.fullmatch(r'\d{4}',path.name):raise ValueError('Unexpected chapter directory')
         chapter=int(path.name)
         if (path/'receipt.json').is_symlink():raise ValueError('Unexpected symlink')
-        m=json.loads((path/'receipt.json').read_text())
+        m=json.loads((path/'receipt.json').read_text(encoding='utf-8'))
         if set(m)!={'chapter','plan','html','assets','dialogue','digest'} or m['chapter']!=chapter or not isinstance(m['assets'],list):raise ValueError('Invalid receipt schema')
         expected={k:m[k] for k in ('chapter','plan','html','assets','dialogue')}
         if sha(canonical(expected))!=receipt or m['digest']!=receipt:raise ValueError('Recomputed chapter receipt does not match trusted checkpoint')
@@ -402,6 +413,11 @@ def ac_connected():
         if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(p)):return {0:False,1:True}.get(p.ac)
     except Exception:return None
 
+def utf8_console():
+    """Windows pipes default to a legacy code page that cannot carry Hindi names or paths."""
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8')
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--project',required=True)
     sub=p.add_subparsers(dest='cmd',required=True)
@@ -453,4 +469,4 @@ def main(argv=None):
     except KeyboardInterrupt:print('Interrupted; checkpoint preserved');return 130
     finally:s.close()
     return 0
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':utf8_console();raise SystemExit(main())

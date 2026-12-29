@@ -6,7 +6,7 @@ import argparse, base64, io, json, math, re, hashlib, sys, time, shutil, random,
 from pathlib import Path
 from urllib.parse import urlsplit
 from flux_upstream import MODEL_ID,REVISION
-from studio import Studio, atomic, canonical, sha, request_local_json, memory_available_gb, ac_connected, validate_worker_url
+from studio import MAX_PAGES, utf8_console, Studio, atomic, canonical, sha, request_local_json, memory_available_gb, ac_connected, validate_worker_url
 
 W,H=720,900
 HEX=re.compile(r'#[0-9a-fA-F]{6}')
@@ -94,10 +94,29 @@ def lock_identity(s):
     if old and old!=d:raise ValueError('Existing identity lock cannot be silently changed')
     s.setmeta('identity_digest',d);return d
 
+def mentions(text,phrase):
+    """Whole-word match. \\b is unsuitable: Python does not treat Devanagari vowel signs as word characters."""
+    text,phrase=text.casefold(),phrase.casefold()
+    if not phrase.isascii():return phrase in text
+    return re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',text) is not None
+
+def unwrap(body,names):
+    """Undo hard line wrapping without crossing sentence ends, speaker labels or scene breaks."""
+    out=[];last_length=0
+    for line in [x.strip() for x in body.splitlines()]:
+        if not line:out.append('');continue
+        prev=out[-1] if out else ''
+        labelled=':' in line and line.split(':',1)[0].strip().casefold() in names
+        wrapped=prev and last_length>=55 or line[0].islower()
+        if prev and not labelled and wrapped and any(c.isalnum() for c in prev) and any(c.isalnum() for c in line) and prev[-1] not in '.!?…।:"”’\'':out[-1]=prev+' '+line
+        else:out.append(line)
+        last_length=len(line)
+    return [x for x in out if x]
+
 def source_beats(body,characters):
     names={v['name'].casefold():k for k,v in characters.items()};beats=[]
     # Preserve text, speaker identity, and sequence; no invented dialogue.
-    for line in [x.strip() for x in body.splitlines() if x.strip()]:
+    for line in unwrap(body,names):
         speaker='narrator';text=line
         if ':' in line:
             label,rest=line.split(':',1)
@@ -109,13 +128,13 @@ def source_beats(body,characters):
             else:cut+=1
             beats.append({'speaker':speaker,'text':text[:cut].strip()});text=text[cut:].strip()
         if text:beats.append({'speaker':speaker,'text':text})
-    if not 1<=len(beats)<=40:raise ValueError('Source requires 1–40 readable beats in v1; split a long chapter deliberately')
+    if not 1<=len(beats)<=MAX_PAGES:raise ValueError(f'Chapter has {len(beats)} beats; supported range is 1–{MAX_PAGES}. Split it with another chapter heading')
     return beats
 
 def scene_for(text,previous='garden'):
-    words=text.casefold();patterns=[('bridge',('bridge','river','पुल','नदी')),('forest',('forest','wood','जंगल')),('market',('market','shop','बाज़ार','बाजार')),('room',('room','house','bed','कमरा','घर')),('garden',('garden','flower','बगीचा','फूल')),('night',('night','moon','चाँद','रात'))]
+    patterns=[('bridge',('bridge','river','पुल','नदी')),('forest',('forest','wood','जंगल')),('market',('market','shop','बाज़ार','बाजार')),('room',('room','bedroom','house','bed','कमरा','घर')),('garden',('garden','flower','बगीचा','फूल')),('night',('night','midnight','moon','moonlight','moonlit','चाँद','रात'))]
     for scene,tokens in patterns:
-        if any(x in words for x in tokens):return scene
+        if any(mentions(text,x) or mentions(text,x+'s') for x in tokens):return scene
     return previous
 
 def rule_layout(beats):
@@ -127,9 +146,13 @@ def rule_layout(beats):
     return out
 
 def local_layout(beats,worker_url):
-    payload={'schema':'webtoon-layout-v1','instruction':'For each exact beat index choose only scene and camera from allowed enums. Never rewrite source text.','allowed_scenes':list(SCENES),'allowed_cameras':list(CAMERAS),'beats':beats}
-    result=request_local_json(worker_url,payload,timeout=120)
-    return validate_layout(result.get('panels'),len(beats))
+    panels=[]
+    for first in range(0,len(beats),40): # the bundled layout worker accepts at most 40 beats per request
+        group=beats[first:first+40]
+        payload={'schema':'webtoon-layout-v1','instruction':'For each exact beat index choose only scene and camera from allowed enums. Never rewrite source text.','allowed_scenes':list(SCENES),'allowed_cameras':list(CAMERAS),'beats':group}
+        part=validate_layout(request_local_json(worker_url,payload,timeout=120).get('panels'),len(group))
+        panels.extend({**p,'beat':first+p['beat']} for p in part)
+    return validate_layout(panels,len(beats))
 
 def validate_layout(panels,n):
     if not isinstance(panels,list) or len(panels)!=n:raise ValueError('Local layout must return one panel per exact beat')
@@ -176,7 +199,7 @@ def panel_layer(s,scene,beat,panel,characters,source_hash,prior_subject):
     if speaker!='narrator':chosen=[speaker]
     else:
         for cid,c in characters.items():
-            if c['name'].casefold() in beat['text'].casefold():chosen.append(cid)
+            if mentions(beat['text'],c['name']):chosen.append(cid)
         if not chosen and prior_subject:chosen=[prior_subject]
     chosen=chosen[:2];layers=[]
     def save(im,tag,**extras):
@@ -194,7 +217,7 @@ def panel_layer(s,scene,beat,panel,characters,source_hash,prior_subject):
     return layers,(chosen[-1] if chosen else prior_subject)
 
 def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None):
-    Image,_,_,_=pillow();body=beat['text'];subjects=[beat['speaker']] if beat['speaker']!='narrator' else [k for k,c in characters.items() if c['name'].casefold() in body.casefold()]
+    Image,_,_,_=pillow();body=beat['text'];subjects=[beat['speaker']] if beat['speaker']!='narrator' else [k for k,c in characters.items() if mentions(body,c['name'])]
     if not subjects and prior:subjects=[prior]
     subjects=subjects[:2]
     req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
@@ -433,4 +456,4 @@ def main(argv=None):
     except KeyboardInterrupt:return 130
     finally:s.close()
     return 0
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':utf8_console();raise SystemExit(main())

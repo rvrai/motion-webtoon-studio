@@ -13,7 +13,7 @@ from studio import canonical,sha,sha_file
 def make_response(req,project,background_generator):
     if req.get('schema')!='motion-webtoon-image-v1' or req.get('width')!=W or req.get('height')!=H or req.get('scene') not in SCENES or req.get('camera') not in CAMERAS:raise ValueError('Invalid image request')
     if not isinstance(req.get('beat'),str) or len(req['beat'])>500:raise ValueError('Invalid visual context')
-    root=Path(project).resolve();assets=root/'assets';locked=json.loads((assets/'identity.json').read_text());identity_digest=sha(canonical(locked))
+    root=Path(project).resolve();assets=root/'assets';locked=json.loads((assets/'identity.json').read_text(encoding='utf-8'));identity_digest=sha(canonical(locked))
     if req.get('identity_digest')!=identity_digest:raise ValueError('Identity lock mismatch')
     subjects=req.get('subjects');characters=locked['characters']
     if not isinstance(subjects,dict) or len(subjects)>2 or any(cid not in characters or subjects[cid]!=characters[cid] for cid in subjects):raise ValueError('Unknown or altered reference identity')
