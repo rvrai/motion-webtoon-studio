@@ -87,12 +87,16 @@ def story(groups):
 
 
 def plan_chapter(groups, bible, model):
+    """groups: scene list, or a function giving it for a cast (knowing more names can split speech differently)."""
+    split = groups if callable(groups) else lambda cast: groups
+    groups = split(bible['characters'])
     text = f'<story>\n{story(groups)}\n</story>\n'
     known = lambda kind, field: '\n'.join(f'- {k}: {v["name"]}, {v[field]}' for k, v in bible[kind].items()) or '- none yet'
     prompt = (RULES + f'Known characters:\n{known("characters", "appearance")}\nKnown locations:\n{known("locations", "description")}\n{text}'
               'List only NEW people or creatures worth drawing (they act or speak here) and NEW places where scenes happen. Reuse known ones: the same person under another name is not new. '
               'appearance: age, build, hair, face, exact clothing, taken from the story; choose fitting details it leaves out. description: visible architecture, light and time of day, with nobody present.')
     updated, added = ask(model, prompt, found_schema(), lambda a: merge_found(bible, a))
+    groups = split(updated['characters']); text = f'<story>\n{story(groups)}\n</story>\n'
     cast = '\n'.join(f'- {k}: {v["appearance"]}' for k, v in updated['characters'].items()); places = '\n'.join(f'- {k}: {v["description"]}' for k, v in updated['locations'].items())
     prompt = (RULES + f'Characters:\n{cast}\nLocations:\n{places}\n{text}Plan exactly {len(groups)} pictures, one per scene in order. direction: one sentence describing the single most dramatic visible moment: pose, action, expression. '
               'Describe people by look, not name. No spoken words. Use at most 2 characters, only those present. Vary the camera. mood: judge the feeling of the scene, not single words.')

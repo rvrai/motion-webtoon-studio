@@ -370,6 +370,16 @@ def prepare_auto_chapter(s,chapter,worker_url=None,layout=None,calibration=None,
     finally:
         if s.meta('design_token')==token:design_refresh(s,token,release=True)
 
+def storyboard_beats(s,chapter,body,characters):
+    """Split the text with the cast known when the storyboard was made, so later characters cannot shift its scenes."""
+    path=s.root/'storyboards'/f'{chapter:04}.json'
+    if path.exists():
+        cast=json.loads(path.read_text(encoding='utf-8')).get('cast')
+        if cast is not None:
+            if not isinstance(cast,list) or any(c not in characters for c in cast):raise ValueError(f'Storyboard for chapter {chapter} names characters that are not approved yet')
+            characters={c:characters[c] for c in cast}
+    return source_beats(body,characters)
+
 def read_storyboard(s,chapter,count,characters,scene_manifest):
     """Optional art direction per scene. It chooses pictures only; story text always comes from the book."""
     path=s.root/'storyboards'/f'{chapter:04}.json'
@@ -390,7 +400,7 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
     if not state or state['state'] in ('working','done'):raise ValueError('Chapter unavailable for automatic design')
     if state['approved_digest']:raise ValueError('An approved plan already exists; not overwriting')
     if state['state']=='blocked':raise ValueError('Blocked chapter needs deliberate correction/unblock before automatic design')
-    source_hash=sha(canonical([state['title'],state['body']]));beats=source_beats(state['body'],characters)
+    source_hash=sha(canonical([state['title'],state['body']]));beats=storyboard_beats(s,chapter,state['body'],characters) if image_worker_url else source_beats(state['body'],characters)
     engine='explicit-local-image-provider-v1' if image_worker_url else 'procedural-ink-v1'
     configuration={'text_worker_url':worker_url,'image_worker_url':image_worker_url,'scene_manifest_sha256':scene_digest,'calibration_sha256':sha(canonical(calibration)) if calibration is not None else None}
     boardfile=s.root/'storyboards'/f'{chapter:04}.json'
