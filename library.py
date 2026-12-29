@@ -7,7 +7,8 @@ from __future__ import annotations
 import argparse, html, io, json, math, re, sqlite3, sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, features
-from studio import MAX_STORY, Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
+from book_import import read_book
+from studio import Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
 from local_engine import W, H, auto_run, create_identity, lock_identity
 
 RENDERER = 'gif-v2'
@@ -29,9 +30,7 @@ def folder_name(title):
 
 def add_novel(library, story, title=None, part_size=10):
     story = Path(story)
-    if story.suffix.lower() not in ('.txt', '.md'): raise ValueError('Use a UTF-8 .txt or .md novel')
-    if story.stat().st_size > MAX_STORY: raise ValueError('Story exceeds 32 MiB')
-    text = story.read_text(encoding='utf-8'); part_ranges(len(split_story(text)), part_size)
+    text = read_book(story); part_ranges(len(split_story(text)), part_size)
     root = Path(library).resolve() / folder_name(title or story.stem)
     if root.exists(): raise ValueError(f'{root.name} is already in the library')
     s = Studio(root)
