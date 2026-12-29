@@ -15,6 +15,7 @@ BATCH, TAKES, MIN_DISK_GB = 5, 3, 5
 SHEET = 'Full-body character design, one figure standing straight, facing the viewer, whole body from head to feet visible, plain light grey background, full-color painted cel shading, crisp inked outlines, modern Korean action drama illustration, no text, no logos. '
 PLACE = 'Empty place, nobody present, highly detailed full-color painted background, cel shading, crisp inked outlines, cinematic light, strong perspective depth, no text, no signs. '
 SAME = 'The exact same character as in the picture, same face, hair, clothes and shoes, '
+OUTFIT = SAME.replace(', clothes and shoes', ' and body') + 'same standing pose facing the viewer, whole body visible, plain light grey background, one figure only, no text. Only the clothes change. New look: '
 VIEWS = {'side': SAME + 'now standing in full side profile facing right, whole body visible, plain light grey background, one figure only, no text.',
          'back': SAME + 'now seen from directly behind, back of the head visible, face not visible, whole body visible, plain light grey background, one figure only, no text.'}
 
@@ -38,7 +39,8 @@ def todo(s, first, last): return [r['id'] for r in s.db.execute("SELECT id FROM 
 # ---- design ----------------------------------------------------------------------------------------------
 def undesigned(s):
     bible = load_bible(s); places = scene_manifest(s)[0]['scenes']; cast = cast_ids(s)
-    return [k for k in bible['characters'] if k not in cast], [k for k in bible['locations'] if k not in places]
+    people = sorted((k for k in bible['characters'] if k not in cast), key=lambda k: ('base' in bible['characters'][k], k)) # a person before their other outfits
+    return people, [k for k in bible['locations'] if k not in places]
 
 
 def approve_characters(s, ids):
@@ -64,15 +66,19 @@ def design(s, paint, make_edit, auto):
         data = png_bytes(paint(PLACE + bible['locations'][key]['description'], seed(key)).convert('RGB').resize((512, 640))); name = f'assets/scenes/{key}-v1.png'; atomic(s.root / name, data)
         manifest = scene_manifest(s)[0]; manifest['scenes'][key] = {'file': name, 'sha256': sha(data), 'version': 'v1', 'motion_region': {'x': 25, 'y': 45, 'width': 50, 'height': 25, 'kind': 'motes'}}
         atomic(s.root / 'scenes.json', canonical(manifest))
+    who = bible['characters']; edit = None
+    def front(key):
+        if key in cast_ids(s): return s.root / read(s.root / 'assets/identity.json', {})['characters'][key]['front']['file']
+        return folder / f'{key}-front.png'
     for key in people:
-        path = folder / f'{key}-front.png'
-        if not path.exists(): say('stage', text=f"Designing {bible['characters'][key]['name']}"); atomic(path, png_bytes(paint(SHEET + bible['characters'][key]['appearance'], seed(key)).convert('RGB')))
-    missing = [(k, v) for k in people for v in VIEWS if not (folder / f'{k}-{v}.png').exists()]
-    if missing:
-        edit = make_edit()
-        for key, view in missing:
-            say('stage', text=f"Drawing {bible['characters'][key]['name']}, {view} view")
-            with Image.open(folder / f'{key}-front.png') as front: atomic(folder / f'{key}-{view}.png', png_bytes(edit(VIEWS[view], front.convert('RGB'), seed(key)).convert('RGB')))
+        if 'base' not in who[key] and not front(key).exists(): say('stage', text=f"Designing {who[key]['name']}"); atomic(front(key), png_bytes(paint(SHEET + who[key]['appearance'], seed(key)).convert('RGB')))
+    for key in people:
+        steps = [('front', OUTFIT + who[key]['appearance'], front(who[key]['base']))] if 'base' in who[key] else []
+        for view, prompt, source in steps + [(v, VIEWS[v], front(key)) for v in VIEWS]:
+            path = folder / f'{key}-{view}.png'
+            if path.exists(): continue
+            edit = edit or make_edit(); say('stage', text=f"Drawing {who[key]['name']}, {view} view")
+            with Image.open(source) as im: atomic(path, png_bytes(edit(prompt, im.convert('RGB'), seed(key)).convert('RGB')))
     if auto and people: approve_characters(s, people); return []
     return people
 

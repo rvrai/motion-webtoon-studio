@@ -39,6 +39,13 @@ class Pipeline(unittest.TestCase):
         self.design(); self.assertEqual(len(self.painted), 4); self.assertIn('stone hall', ' '.join(self.painted)) # front, side, back, hall
         self.design(); self.assertEqual(len(self.painted), 4); self.assertEqual(list(local_engine.identity(self.s)['characters']), ['mira'])
 
+    def test_new_outfit_is_drawn_from_the_approved_person(self):
+        self.design(); bible = json.loads((self.root / 'bible.json').read_text(encoding='utf-8')); bible['characters']['mira-rags'] = {**bible['characters']['mira'], 'name': 'Mira (rags)', 'base': 'mira', 'appearance': 'torn tunic'}
+        atomic(self.root / 'bible.json', canonical(bible)); self.painted.clear(); edits = []
+        def edit(prompt, image, seed): edits.append((prompt, image.getpixel((5, 5)))); return Image.new('RGB', (512, 640), (1, 2, 3))
+        pipeline.design(self.s, self.paint, lambda: edit, True)
+        self.assertEqual(self.painted, []); self.assertIn('torn tunic', edits[0][0]); self.assertEqual(edits[0][1], (90, 100, 110)); self.assertEqual(edits[1][1], (1, 2, 3)); self.assertIn('mira-rags', local_engine.identity(self.s)['characters'])
+
     def test_finished_chapters_are_published(self):
         self.design(); self.assertEqual(self.draw([1, 2]), ['done', 'done']); library.publish(self.s)
         self.assertEqual(len(list(self.root.rglob('page-001.gif'))), 2)

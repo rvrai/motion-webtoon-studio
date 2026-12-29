@@ -14,8 +14,8 @@ class Model:
     def __init__(self, *people): self.people = list(people); self.calls = 0
     def __call__(self, prompt, schema):
         self.calls += 1; fields = schema['properties']
-        if 'locations' in fields: return json.dumps({'characters': [{'name': n, **PERSON} for n in self.people.pop(0)], 'locations': [{'name': 'Hall', 'description': 'stone hall'}]})
-        return json.dumps({'scenes': [{'location': 'hall', 'characters': [], 'camera': 'wide', 'mood': 'calm', 'direction': 'Dust falls.'}] * fields['scenes']['minItems']})
+        if 'locations' in fields: return json.dumps({'characters': [{'name': n, **PERSON} for n in self.people.pop(0)], 'locations': [{'name': 'Hall', 'description': 'stone hall'}], 'outfits': []})
+        return json.dumps({'location': 'hall', 'characters': [], 'camera': 'wide', 'mood': 'calm', 'direction': 'Dust falls.'})
 
 
 class Produce(unittest.TestCase):
