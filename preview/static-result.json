@@ -1,0 +1,119 @@
+{
+  "status": "static decode/DOM integrity verified, real browser unavailable",
+  "browser_attempts": [
+    "local executable path missing",
+    "cloud browser localhost connection refused"
+  ],
+  "archive_sha256": "29e4fd1f5ecac7af03c3f64b2d43986a9920989b5d996903bcf6dcf4e07de5c3",
+  "pages": [
+    {
+      "panel": 1,
+      "decoded_original_dimensions": [
+        1122,
+        1402
+      ],
+      "layers": 2,
+      "overlay_has_alpha": true,
+      "dialogue": [
+        {
+          "placement": {
+            "style": "caption",
+            "tail": "none",
+            "width": 69,
+            "x": 6,
+            "y": 4
+          },
+          "speaker": "Narrator",
+          "text": "Mira noticed an amber lantern beside the blue-green flowers in the moonlit garden."
+        }
+      ],
+      "anchors": [
+        {
+          "pixel_bounds": [
+            37,
+            18,
+            284,
+            92
+          ],
+          "style": "caption",
+          "measured_safe_upper_sky": true,
+          "speaker_hidden_but_label_retained_in_html": true
+        }
+      ]
+    },
+    {
+      "panel": 2,
+      "decoded_original_dimensions": [
+        1122,
+        1402
+      ],
+      "layers": 2,
+      "overlay_has_alpha": true,
+      "dialogue": [
+        {
+          "placement": {
+            "style": "speech",
+            "tail": "left",
+            "width": 60,
+            "x": 17,
+            "y": 5
+          },
+          "speaker": "Mira",
+          "text": "The lantern is bright. Tavi, come look!"
+        }
+      ],
+      "anchors": [
+        {
+          "pixel_bounds": [
+            77,
+            22,
+            292,
+            78
+          ],
+          "style": "speech",
+          "measured_safe_upper_sky": true,
+          "speaker_hidden_but_label_retained_in_html": true
+        }
+      ]
+    },
+    {
+      "panel": 3,
+      "decoded_original_dimensions": [
+        1122,
+        1402
+      ],
+      "layers": 2,
+      "overlay_has_alpha": true,
+      "dialogue": [
+        {
+          "placement": {
+            "style": "caption",
+            "tail": "none",
+            "width": 69,
+            "x": 6,
+            "y": 4
+          },
+          "speaker": "Narrator",
+          "text": "Mira and Tavi crossed the old stone bridge toward the silver mist."
+        }
+      ],
+      "anchors": [
+        {
+          "pixel_bounds": [
+            37,
+            18,
+            284,
+            92
+          ],
+          "style": "caption",
+          "measured_safe_upper_sky": true,
+          "speaker_hidden_but_label_retained_in_html": true
+        }
+      ]
+    }
+  ],
+  "static_preview": "static-composite-not-browser.png",
+  "not_a_screenshot": true,
+  "css_controls_present": true,
+  "browser_motion_unverified": true
+}

@@ -1,0 +1,60 @@
+import tempfile,unittest,json,base64,hashlib
+from pathlib import Path
+from PIL import Image
+from studio import Studio,canonical,sha,atomic
+from local_engine import create_identity,lock_identity,png_bytes,provider_panel,W,H
+from flux_ref_worker import render_request,check_model,MODEL_ID,REVISION
+
+class FluxReferenceContract(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.s=Studio(self.root)
+  self.s.import_story('# Chapter 1\nMira: Hello!')
+  self.chars=create_identity(self.s,{'characters':{'mira':{'name':'Mira','hair':'#222222','skin':'#AA8877','clothing':'#BBBBBB','accessory':'#999999'}}})['characters'];self.identity=lock_identity(self.s)
+  scene=png_bytes(Image.new('RGB',(256,320),'#224466'));atomic(self.root/'assets'/'scene.png',scene)
+  self.scenes={'scenes':{'garden':{'file':'assets/scene.png','sha256':sha(scene),'version':'v1','motion_region':{'x':60,'y':55,'width':30,'height':20,'kind':'mist'}}}};self.scene_digest=sha(canonical(self.scenes))
+  self.request={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':'garden','camera':'wide','beat':'Hello!','identity_digest':self.identity,'subjects':self.chars}
+ def tearDown(self):self.s.close();self.tmp.cleanup()
+ def test_reference_conditioned_stub_receipt_and_no_fallback(self):
+  calls=[]
+  def fake(prompt,refs,seed):
+   calls.append((prompt,refs,seed));return Image.new('RGB',(512,640),'#336688')
+  r=render_request(self.request,self.root,self.scenes,self.scene_digest,fake)
+  self.assertEqual(len(calls),1);prompt,refs,seed=calls[0]
+  self.assertEqual(len(refs),2);self.assertEqual(refs[0].size,(768,512));self.assertIn('Picture 2',prompt);self.assertIn('Hello!',prompt)
+  layer=r['layers'][0];self.assertEqual(layer['kind'],'composite');self.assertEqual(layer['character_refs'],{'mira':'v1'})
+  self.assertEqual(layer['sha256'],sha(base64.b64decode(layer['png_base64'])));self.assertTrue(r['provenance']['visual_qa_required'])
+  def unsupported(*args):raise RuntimeError('reference input unsupported')
+  with self.assertRaises(RuntimeError):render_request(self.request,self.root,self.scenes,self.scene_digest,unsupported)
+ def test_reference_mutation_and_scene_missing_held_before_model(self):
+  def must_not(*args):self.fail('Invalid reference should fail before generation')
+  with self.assertRaises(ValueError):render_request(self.request,self.root,self.scenes,'wrong',must_not)
+  p=self.root/self.chars['mira']['side']['file'];p.write_bytes(b'alt')
+  with self.assertRaises(ValueError):render_request(self.request,self.root,self.scenes,self.scene_digest,must_not)
+ def test_local_engine_accepts_exact_composite_rejects_fake_identity(self):
+  import threading
+  from http.server import HTTPServer,BaseHTTPRequestHandler
+  def fake(*args):return Image.new('RGB',(512,640),'#336688')
+  res=render_request(self.request,self.root,self.scenes,self.scene_digest,fake)
+  class Handler(BaseHTTPRequestHandler):
+   def log_message(self,*args):pass
+   def do_POST(self):
+    self.rfile.read(int(self.headers['Content-Length']))
+    response=json.loads(json.dumps(res))
+    if self.path=='/wrong':response['layers'][0]['character_refs']={'mira':'v2'}
+    b=canonical(response);self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b)
+  server=HTTPServer(('127.0.0.1',0),Handler);t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
+  try:
+   url=f'http://127.0.0.1:{server.server_port}';beat={'speaker':'mira','text':'Hello!'};panel={'scene':'garden','camera':'wide'}
+   layers,prior=provider_panel(self.s,url+'/ok',beat,panel,self.chars,None,scene_manifest=self.scenes,scene_digest=self.scene_digest);self.assertEqual(layers[0][0]['character_refs'],{'mira':'v1'});self.assertEqual(layers[0][0]['motion'],'none');self.assertEqual(layers[1][0]['motion'],'drift')
+   with self.assertRaises(ValueError):provider_panel(self.s,url+'/wrong',beat,panel,self.chars,None,scene_manifest=self.scenes,scene_digest=self.scene_digest)
+  finally:server.shutdown();server.server_close();t.join()
+ def test_model_manifest_refuses_missing_unexpected_or_mutated_files(self):
+  model=self.root/'model';model.mkdir();files={'model_index.json':b'{}','text.xml':b'a','text.bin':b'b'}
+  for name,data in files.items():(model/name).write_bytes(data)
+  manifest=self.root/'model.json';manifest.write_text(json.dumps({'model':MODEL_ID,'revision':REVISION,'files':{k:sha(v) for k,v in files.items()}}))
+  with self.assertRaises(ValueError):check_model(model,manifest)
+  (model/'extra.bin').write_bytes(b'z')
+  with self.assertRaises(ValueError):check_model(model,manifest)
+  (model/'extra.bin').unlink();(model/'text.bin').write_bytes(b'z')
+  with self.assertRaises(ValueError):check_model(model,manifest)
+if __name__=='__main__':unittest.main()

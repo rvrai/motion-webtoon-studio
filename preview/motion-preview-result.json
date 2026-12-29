@@ -1,0 +1,36 @@
+{
+  "not_browser_recording": true,
+  "no_audio": true,
+  "panels": [
+    {
+      "panel": 1,
+      "actual_gif_frames": 24,
+      "duration_per_frame_ms": 250,
+      "infinite_loop": true,
+      "art_motion_pixel_change": true,
+      "decoded_gif_dialogue_pixel_stability": true,
+      "file": "panel-01-local-motion.gif",
+      "sha256": "5a5738d33745f06f6a0ff01f0a099efff713a88c31d90132f4b9f2079fccec15"
+    },
+    {
+      "panel": 2,
+      "actual_gif_frames": 24,
+      "duration_per_frame_ms": 250,
+      "infinite_loop": true,
+      "art_motion_pixel_change": true,
+      "decoded_gif_dialogue_pixel_stability": true,
+      "file": "panel-02-local-motion.gif",
+      "sha256": "ca3bfae2757619b62e23775d0c395f4123c07de53ecb11035341df655685244e"
+    },
+    {
+      "panel": 3,
+      "actual_gif_frames": 24,
+      "duration_per_frame_ms": 250,
+      "infinite_loop": true,
+      "art_motion_pixel_change": true,
+      "decoded_gif_dialogue_pixel_stability": true,
+      "file": "panel-03-local-motion.gif",
+      "sha256": "fccd9fda539bf3e6ec63ec635eb41ea7d535c7eb12413e3a1a234d469b0f764e"
+    }
+  ]
+}
