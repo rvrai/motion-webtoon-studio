@@ -113,6 +113,23 @@ def unwrap(body,names):
         last_length=len(line)
     return [x for x in out if x]
 
+SPEECH_VERBS=r'(?:said|says|asked|asks|replied|replies|answered|answers|shouted|shouts|yelled|yells|cried|cries|whispered|whispers|murmured|murmurs|muttered|mutters|called|calls|screamed|screams|growled|growls|snapped|snaps|sighed|sighs|added|adds|continued|continues)'
+
+def quoted_parts(text,names):
+    """Split a paragraph into (speaker, text) when exactly one cast member is named as speaking
+    right beside a quote. Anything ambiguous returns None and stays verbatim narration."""
+    parts=re.split(r'"([^"]*)"|“([^“”]*)”',text)
+    narration=parts[0::3];speech=[a if a is not None else b for a,b in zip(parts[1::3],parts[2::3])]
+    if not speech or any(q in n for n in narration for q in '"“”'):return None
+    found=set()
+    for name,cid in names.items():
+        n=re.escape(name);after=rf'(?i)^\s*(?:{n}\s+(?:\w+ly\s+)?{SPEECH_VERBS}|{SPEECH_VERBS}\s+{n})(?!\w)';before=rf'(?i)(?<!\w){n}\s+(?:\w+ly\s+)?{SPEECH_VERBS}(?:\s+\w+){{0,3}}\s*[,:]\s*$'
+        if any(re.search(after,x) for x in narration[1:]) or any(re.search(before,x) for x in narration[:-1]):found.add(cid)
+    if len(found)!=1:return None
+    speaker=found.pop();out=[('narrator',narration[0].strip())]
+    for said,rest in zip(speech,narration[1:]):out+=[(speaker,said.strip()),('narrator',rest.strip())]
+    return [(who,x) for who,x in out if x]
+
 def source_beats(body,characters):
     names={v['name'].casefold():k for k,v in characters.items()};beats=[]
     # Preserve text, speaker identity, and sequence; no invented dialogue.
@@ -122,12 +139,13 @@ def source_beats(body,characters):
             label,rest=line.split(':',1)
             if label.strip().casefold() in names:speaker=names[label.strip().casefold()];text=rest.strip()
         if speaker!='narrator' and len(text)>1 and (text[0],text[-1]) in [('"','"'),('“','”'),("'","'")]:text=text[1:-1]
-        while len(text)>500:
-            cut=max(text.rfind(' ',0,500),text.rfind('।',0,500),text.rfind('.',0,500))
-            if cut<1:cut=500
-            else:cut+=1
-            beats.append({'speaker':speaker,'text':text[:cut].strip()});text=text[cut:].strip()
-        if text:beats.append({'speaker':speaker,'text':text})
+        for who,part in (quoted_parts(text,names) if speaker=='narrator' else None) or [(speaker,text)]:
+            while len(part)>500:
+                cut=max(part.rfind(' ',0,500),part.rfind('।',0,500),part.rfind('.',0,500))
+                if cut<1:cut=500
+                else:cut+=1
+                beats.append({'speaker':who,'text':part[:cut].strip()});part=part[cut:].strip()
+            if part:beats.append({'speaker':who,'text':part})
     if not 1<=len(beats)<=MAX_PAGES:raise ValueError(f'Chapter has {len(beats)} beats; supported range is 1–{MAX_PAGES}. Split it with another chapter heading')
     return beats
 
