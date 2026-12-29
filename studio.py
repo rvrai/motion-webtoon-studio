@@ -138,13 +138,14 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
         return len(items)
     def status(self):
         return {'project':str(self.root),'paused':self.meta('paused')=='1','counts':dict(self.db.execute('SELECT state,count(*) FROM chapters GROUP BY state')),'total':self.db.execute('SELECT count(*) FROM chapters').fetchone()[0], 'blocked':[dict(r) for r in self.db.execute("SELECT id,reason FROM chapters WHERE state='blocked' ORDER BY id")], 'volumes':[dict(r) for r in self.db.execute('SELECT * FROM volumes ORDER BY first_id')]}
-    def claim(self,now=None,seconds=600):
+    def claim(self,now=None,seconds=600,chapter=None):
+        """Next chapter in order, or exactly the one asked for (then earlier chapters set aside do not block it)."""
         now=time.time() if now is None else now
         if seconds<=0 or seconds>1800:raise ValueError('Lease must be 1–1800 seconds')
         self.db.execute('BEGIN IMMEDIATE')
         try:
             self.db.execute("UPDATE chapters SET state='queued',token=NULL,expires=NULL WHERE state='working' AND expires<=?",(now,))
-            row=self.db.execute("SELECT id,state FROM chapters WHERE state!='done' ORDER BY id LIMIT 1").fetchone()
+            row=self.db.execute("SELECT id,state FROM chapters WHERE state!='done' AND (? IS NULL OR id=?) ORDER BY id LIMIT 1",(chapter,chapter)).fetchone()
             if self.meta('paused')=='1' or self.db.execute("SELECT 1 FROM chapters WHERE state='working'").fetchone() or not row or row['state']!='queued':
                 self.db.execute('COMMIT');return None
             token=uuid.uuid4().hex;self.db.execute("UPDATE chapters SET state='working',token=?,expires=? WHERE id=?",(token,now+seconds,row['id']));self.db.execute('COMMIT');return row['id'],token
@@ -387,12 +388,12 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
                 os.replace(temp,dest);self.db.execute('INSERT OR REPLACE INTO volumes VALUES(?,?,?)',(first,end,digest))
             finally:
                 if os.path.exists(temp):os.unlink(temp)
-    def run_once(self,now=None,min_disk_gb=2):
+    def run_once(self,now=None,min_disk_gb=2,chapter=None):
         actual=time.time() if now is None else now
         if self.meta('paused')=='1':return 'paused'
         if shutil.disk_usage(self.root).free<min_disk_gb*1024**3:return 'low-disk'
         self.export_ready()
-        lease=self.claim(actual)
+        lease=self.claim(actual,chapter=chapter)
         if not lease:
             states=self.status()['counts'];return 'blocked' if states.get('blocked') else 'busy' if states.get('working') else 'idle'
         chapter,token=lease

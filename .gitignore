@@ -24,3 +24,4 @@ chapters/
 exports/
 *.log
 Library/
+panel-error.log

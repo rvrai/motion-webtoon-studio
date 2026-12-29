@@ -381,6 +381,10 @@ def storyboard_beats(s,chapter,body,characters):
             characters={c:characters[c] for c in cast}
     return source_beats(body,characters)
 
+class SceneRefused(ValueError):
+    """One picture was refused; the rest of the chapter is saved."""
+    def __init__(self,scene,why):super().__init__(f'Scene {scene}: {why}');self.scene=scene
+
 def read_storyboard(s,chapter,count,characters,scene_manifest):
     """Optional art direction per scene. It chooses pictures only; story text always comes from the book."""
     path=s.root/'storyboards'/f'{chapter:04}.json'
@@ -431,10 +435,11 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
         board=read_storyboard(s,chapter,len(jobs),characters,scene_manifest) if image_worker_url else None
         if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera'],'take':x.get('take',0)},{'speaker':'narrator','text':x['direction']},x['mood'],job[3],x['characters']) for job,x in zip(jobs,board)]
         else:jobs=[(*job,None) for job in jobs]
-        for panel,beat,mood,dialogue,cast in jobs:
+        for number,(panel,beat,mood,dialogue,cast) in enumerate(jobs,1):
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause before design publication')
-            pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context='' if board else context,mood=mood,cast=cast,chapter=chapter) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
+            try:pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context='' if board else context,mood=mood,cast=cast,chapter=chapter) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
+            except ValueError as e:raise SceneRefused(number,str(e)) from e
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause after panel inference; candidate not published')
             context=next((b['text'] for b in reversed(dialogue) if b['speaker']=='narrator'),context)

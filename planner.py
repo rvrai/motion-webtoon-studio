@@ -25,10 +25,10 @@ def text_schema(limit): return {'type': 'string', 'minLength': 1, 'maxLength': l
 def listing(limit, **fields): return {'type': 'array', 'maxItems': limit, 'items': {'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}
 
 
-def found_schema():
+def found_schema(known):
     color = {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$'}
-    return {'type': 'object', 'properties': {'characters': listing(6, name=text_schema(40), appearance=text_schema(280), hair=color, skin=color, clothing=color, accessory=color),
-                                            'locations': listing(6, name=text_schema(30), description=text_schema(280))}, 'required': ['characters', 'locations'], 'additionalProperties': False}
+    return {'type': 'object', 'properties': {'characters': listing(3, name=text_schema(40), appearance=text_schema(280), hair=color, skin=color, clothing=color, accessory=color),
+                                            'locations': listing(2 if known else 3, name=text_schema(30), description=text_schema(280))}, 'required': ['characters', 'locations'], 'additionalProperties': False}
 
 
 def scenes_schema(bible, count):
@@ -81,6 +81,16 @@ def check_scenes(answer, bible, count):
     return {'scenes': out}
 
 
+def relevant(bible, text, limit=12):
+    """The part of a growing cast list a chapter needs: the leads, people it names, and recent or named places."""
+    low = text.casefold(); named = lambda v: any(re.search(rf'\b{re.escape(w)}\b', low) for w in v['name'].casefold().split() if len(w) > 2 and w not in ('the', 'old', 'young'))
+    people = list(bible['characters'].items()); places = list(bible['locations'].items()); recent = bible.get('recent', [])
+    keep = [k for k, v in people[:2]] + [k for k, v in people[2:] if named(v)][:limit]
+    spots = [k for k in recent[-6:] if k in bible['locations']] + [k for k, v in reversed(places) if named(v)] + [k for k, v in reversed(places)]
+    spots = list(dict.fromkeys(spots))[:limit]
+    return {'characters': {k: bible['characters'][k] for k in keep}, 'locations': {k: bible['locations'][k] for k in spots}}
+
+
 def story(groups):
     say = lambda b: b['text'] if b['speaker'] == 'narrator' else f'"{b["text"]}"'
     return '\n'.join(f'[Scene {i}] ' + ' '.join(say(b) for b in g['beats']) for i, g in enumerate(groups, 1))
@@ -91,16 +101,22 @@ def plan_chapter(groups, bible, model):
     split = groups if callable(groups) else lambda cast: groups
     groups = split(bible['characters'])
     text = f'<story>\n{story(groups)}\n</story>\n'
-    known = lambda kind, field: '\n'.join(f'- {k}: {v["name"]}, {v[field]}' for k, v in bible[kind].items()) or '- none yet'
+    shown = relevant(bible, text)
+    known = lambda kind, field: '\n'.join(f'- {k}: {v["name"]}, {v[field]}' for k, v in shown[kind].items()) or '- none yet'
     prompt = (RULES + f'Known characters:\n{known("characters", "appearance")}\nKnown locations:\n{known("locations", "description")}\n{text}'
               'List only NEW people or creatures worth drawing (they act or speak here) and NEW places where scenes happen. Reuse known ones: the same person under another name is not new. '
               'appearance: age, build, hair, face, exact clothing, taken from the story; choose fitting details it leaves out. description: visible architecture, light and time of day, with nobody present.')
-    updated, added = ask(model, prompt, found_schema(), lambda a: merge_found(bible, a))
-    groups = split(updated['characters']); text = f'<story>\n{story(groups)}\n</story>\n'
-    cast = '\n'.join(f'- {k}: {v["appearance"]}' for k, v in updated['characters'].items()); places = '\n'.join(f'- {k}: {v["description"]}' for k, v in updated['locations'].items())
+    updated, added = ask(model, prompt, found_schema(bool(bible['locations'])), lambda a: merge_found(bible, a))
+    groups = split(updated['characters']); usable = relevant(updated, text)
+    for kind in added:
+        for k in added[kind]: usable[kind][k] = updated[kind][k]
+    text = f'<story>\n{story(groups)}\n</story>\n'
+    cast = '\n'.join(f'- {k}: {v["appearance"]}' for k, v in usable['characters'].items()); places = '\n'.join(f'- {k}: {v["description"]}' for k, v in usable['locations'].items())
     prompt = (RULES + f'Characters:\n{cast}\nLocations:\n{places}\n{text}Plan exactly {len(groups)} pictures, one per scene in order. direction: one sentence describing the single most dramatic visible moment: pose, action, expression. '
               'Describe people by look, not name. No spoken words. Use at most 2 characters, only those present. Vary the camera. mood: judge the feeling of the scene, not single words.')
-    return ask(model, prompt, scenes_schema(updated, len(groups)), lambda a: check_scenes(a, updated, len(groups))), updated, added
+    board = ask(model, prompt, scenes_schema(usable, len(groups)), lambda a: check_scenes(a, usable, len(groups)))
+    updated['recent'] = [k for k in updated.get('recent', []) if k not in {x['location'] for x in board['scenes']}][-10:] + list(dict.fromkeys(x['location'] for x in board['scenes']))
+    return board, updated, added
 
 
 def local_model(folder, device='GPU'):

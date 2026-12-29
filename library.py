@@ -145,30 +145,53 @@ def is_published(folder, receipt):
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return False
 
 
+def write_pages(folder, title, pages, files):
+    """One GIF per scene plus a page to scroll them; returns each file's digest."""
+    digests = {}; body = []
+    for i, page in enumerate(pages, 1):
+        data, height = page_gif(page, files); name = f'page-{i:03}.gif'; atomic(folder / name, data); digests[name] = sha(data)
+        alt = html.escape(' '.join(f"{b['speaker']}: {b['text']}" if b['speaker'] else b['text'] for b in page['dialogue']), quote=True)
+        body.append(f'<img src="{name}" width="{W}" height="{height}" loading="lazy" alt="{alt}">')
+    t = html.escape(title); reader = f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title><style>body{{margin:0;background:{NIGHT};color:#eee;font:18px system-ui}}main{{max-width:{W}px;margin:auto}}h1{{padding:1rem}}img{{display:block;width:100%;height:auto}}</style><main><h1>{t}</h1>{"".join(body)}</main></html>'.encode()
+    atomic(folder / 'index.html', reader); digests['index.html'] = sha(reader); return digests
+
+
 def publish(s):
     """Write every finished chapter that is missing or damaged. chapter.json goes last and marks it complete."""
     written = []
     for row in s.db.execute("SELECT id,receipt FROM chapters WHERE state='done' ORDER BY id").fetchall():
         folder = chapter_folder(s, row['id'])
         if is_published(folder, row['receipt']): continue
-        title, pages, files, _ = s._prepare(row['id']); digests = {}; body = []
-        for i, page in enumerate(pages, 1):
-            data, height = page_gif(page, files); name = f'page-{i:03}.gif'; atomic(folder / name, data); digests[name] = sha(data)
-            alt = html.escape(' '.join(f"{b['speaker']}: {b['text']}" if b['speaker'] else b['text'] for b in page['dialogue']), quote=True)
-            body.append(f'<img src="{name}" width="{W}" height="{height}" loading="lazy" alt="{alt}">')
-        t = html.escape(title); reader = f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title><style>body{{margin:0;background:{NIGHT};color:#eee;font:18px system-ui}}main{{max-width:{W}px;margin:auto}}h1{{padding:1rem}}img{{display:block;width:100%;height:auto}}</style><main><h1>{t}</h1>{"".join(body)}</main></html>'.encode()
-        atomic(folder / 'index.html', reader); digests['index.html'] = sha(reader)
-        atomic(folder / 'chapter.json', canonical({'chapter': row['id'], 'receipt': row['receipt'], 'renderer': RENDERER, 'files': digests}))
+        title, pages, files, _ = s._prepare(row['id']); digests = write_pages(folder, title, pages, files)
+        atomic(folder / 'chapter.json', canonical({'chapter': row['id'], 'receipt': row['receipt'], 'renderer': RENDERER, 'review': s.meta(f"review-{row['id']:04}"), 'files': digests}))
         written.append(row['id'])
     return written
 
 
-def approve_chapter(s, chapter):
-    """A person has looked at the drawn panels and accepts them."""
+def preview_folder(s, chapter): return s.root / 'Review' / f'Chapter {chapter:04}'
+
+
+def preview(s, chapter):
+    """Finished-looking pages for a drawn chapter that nobody has approved yet."""
+    row = s.db.execute('SELECT candidate_digest FROM chapters WHERE id=?', (chapter,)).fetchone()
+    if not row or not row['candidate_digest']: raise ValueError(f'Chapter {chapter} has no drawn panels to preview')
+    plan = json.loads((s.root / 'candidates' / f"{chapter:04}-{row['candidate_digest']}.json").read_text(encoding='utf-8'))
+    title, pages, files, _ = s._prepare(chapter, {**plan, 'approved': True}); folder = preview_folder(s, chapter); write_pages(folder, title, pages, files); return folder
+
+
+def drop_preview(s, chapter):
+    folder = preview_folder(s, chapter)
+    for f in [*folder.glob('page-*.gif'), folder / 'index.html']: f.unlink(missing_ok=True)
+    if folder.exists() and not any(folder.iterdir()): folder.rmdir()
+
+
+def approve_chapter(s, chapter, review='reviewed by a person'):
+    """Accept the drawn panels. The label is written into the finished chapter, so unattended ones stay recognisable."""
     row = s.db.execute('SELECT state,candidate_digest FROM chapters WHERE id=?', (chapter,)).fetchone()
     if not row or row['state'] != 'blocked' or not row['candidate_digest']: raise ValueError(f'Chapter {chapter} has no drawn panels waiting for review')
-    s.approve_plan(chapter)
+    s.setmeta(f'review-{chapter:04}', review); s.approve_plan(chapter)
     for f in (s.root / 'cache' / f'{chapter:04}').glob('*.json'): f.unlink() # the approved chapter holds these pictures
+    drop_preview(s, chapter)
 
 
 def redraw(s, chapter, pages):
@@ -184,7 +207,7 @@ def redraw(s, chapter, pages):
         if words: scene['direction'] = words
     # Release the old drawing first: a stop here only means the same pages are assembled again.
     s.db.execute("UPDATE chapters SET state='queued',reason=NULL,candidate_digest=NULL,qa_digest=NULL WHERE id=? AND state='blocked' AND approved_digest IS NULL", (chapter,))
-    atomic(path, canonical(board))
+    atomic(path, canonical(board)); drop_preview(s, chapter)
 
 
 def run(s, allow_battery=False):
@@ -202,6 +225,7 @@ def main(argv=None):
     q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec'); q.add_argument('--art', help='folder with <id>-front.png, <id>-side.png and <id>-back.png')
     q = sub.add_parser('approve-chapter'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('redraw'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('page', type=int); q.add_argument('--description')
+    q = sub.add_parser('preview'); q.add_argument('novel'); q.add_argument('chapter', type=int)
     q = sub.add_parser('approve-characters'); q.add_argument('novel'); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('run'); q.add_argument('novel'); q.add_argument('--allow-battery', action='store_true')
     q = sub.add_parser('status'); q.add_argument('novel'); a = p.parse_args(argv); s = None
@@ -209,6 +233,7 @@ def main(argv=None):
         if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size, a.scenes)); return 0
         s = open_novel(Path(a.library) / folder_name(a.novel))
         if a.cmd == 'redraw': redraw(s, a.chapter, {a.page: a.description}); print('Page', a.page, 'will be redrawn on the next run')
+        elif a.cmd == 'preview': print('Open', preview(s, a.chapter) / 'index.html')
         elif a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8')), a.art); print('Review the sheets in', s.root / 'assets' / 'identity')
         elif a.cmd == 'approve-characters':
             if not a.reviewed: raise ValueError('Look at the character sheets first, then add --reviewed')
