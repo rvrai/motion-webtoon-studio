@@ -20,11 +20,21 @@ class FluxReferenceContract(unittest.TestCase):
    calls.append((prompt,refs,seed));return Image.new('RGB',(512,640),'#336688')
   r=render_request(self.request,self.root,self.scenes,self.scene_digest,fake)
   self.assertEqual(len(calls),1);prompt,refs,seed=calls[0]
-  self.assertEqual(len(refs),2);self.assertEqual(refs[0].size,(768,512));self.assertIn('Picture 2',prompt);self.assertIn('Hello!',prompt)
+  # OpenVINO rejects more than one image for FLUX.2 klein, so every reference shares one sheet.
+  self.assertEqual(len(refs),1);self.assertEqual(refs[0].size,(768,768));self.assertNotIn('Picture',prompt);self.assertIn('Hello!',prompt)
+  colors={c for _,c in refs[0].getcolors(768*768)};self.assertIn((0x22,0x44,0x66),colors,'scene plate missing from sheet');self.assertIn((0xBB,0xBB,0xBB),colors,'character missing from sheet')
   layer=r['layers'][0];self.assertEqual(layer['kind'],'composite');self.assertEqual(layer['character_refs'],{'mira':'v1'})
   self.assertEqual(layer['sha256'],sha(base64.b64decode(layer['png_base64'])));self.assertTrue(r['provenance']['visual_qa_required'])
   def unsupported(*args):raise RuntimeError('reference input unsupported')
   with self.assertRaises(RuntimeError):render_request(self.request,self.root,self.scenes,self.scene_digest,unsupported)
+ def test_close_shot_adds_a_face_reference(self):
+  seen={}
+  def fake(camera):
+   def generate(prompt,refs,seed):seen[camera]=refs[0];return Image.new('RGB',(512,640))
+   return generate
+  for camera in ('wide','close'):render_request({**self.request,'camera':camera},self.root,self.scenes,self.scene_digest,fake(camera))
+  skin=lambda im:{c:n for n,c in im.getcolors(768*768)}.get((0xAA,0x88,0x77),0)
+  self.assertGreater(skin(seen['close']),skin(seen['wide']))
  def test_reference_mutation_and_scene_missing_held_before_model(self):
   def must_not(*args):self.fail('Invalid reference should fail before generation')
   with self.assertRaises(ValueError):render_request(self.request,self.root,self.scenes,'wrong',must_not)

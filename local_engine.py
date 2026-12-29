@@ -68,18 +68,31 @@ def validate_identity_spec(spec):
     for cid,c in spec['characters'].items():
         if not isinstance(cid,str) or not CID.fullmatch(cid) or not isinstance(c,dict) or not isinstance(c.get('name'),str) or not 1<=len(c['name'])<=50:raise ValueError('Invalid stable character ID/name')
         for k in ('hair','skin','clothing','accessory'):rgb(c.get(k))
+        if not isinstance(c.get('appearance',''),str) or len(c.get('appearance',''))>300:raise ValueError('Appearance is at most 300 characters')
     names=[c['name'].casefold() for c in spec['characters'].values()]
     if len(names)!=len(set(names)):raise ValueError('Character names must be unique')
 
-def create_identity(s,spec):
-    validate_identity_spec(spec)
+def supplied_views(spec,folder):
+    """Load <id>-front/side/back.png art; every view must exist before anything is written."""
+    Image,_,_,_=pillow();art={}
+    for cid in spec['characters']:
+        for view in ('front','side','back'):
+            path=Path(folder)/f'{cid}-{view}.png'
+            if not path.is_file():raise ValueError(f'Missing character art: {path.name}')
+            with Image.open(path) as im:
+                if im.width>4096 or im.height>4096:raise ValueError(f'Character art too large: {path.name}')
+                art[cid,view]=png_bytes(im.convert('RGB'))
+    return art
+
+def create_identity(s,spec,art_folder=None):
+    validate_identity_spec(spec);art=supplied_views(spec,art_folder) if art_folder else None
     if s.meta('identity_digest'):raise ValueError('Identity already locked; use a fresh project for identity revision')
     root=s.root;out={'characters':{}}
     for cid,c in spec['characters'].items():
         views={}
         for view in ('front','side','back'):
-            data=png_bytes(character_sprite(c,view));name=f'assets/identity/{cid}-{view}.png';atomic(root/name,data);views[view]={'file':name,'sha256':sha(data)}
-        out['characters'][cid]={**c,'version':'v1','identity':{'style':'original-procedural-ink','geometry':'locked 480x700 v1'},**views}
+            data=art[cid,view] if art else png_bytes(character_sprite(c,view));name=f'assets/identity/{cid}-{view}.png';atomic(root/name,data);views[view]={'file':name,'sha256':sha(data)}
+        out['characters'][cid]={**c,'version':'v1','identity':{'style':'supplied-art' if art else 'original-procedural-ink','geometry':'supplied' if art else 'locked 480x700 v1'},**views}
     atomic(root/'assets'/'identity.json',canonical(out));return out
 
 def identity(s,locked=True):

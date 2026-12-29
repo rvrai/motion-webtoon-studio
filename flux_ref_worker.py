@@ -20,13 +20,18 @@ def checked_image(root,ref):
         if im.width>4096 or im.height>4096 or im.width*im.height>16_000_000:raise ValueError('Reference dimensions exceed safe cap')
         im.load();return im.convert('RGB')
 
-def contact_sheet(views):
-    # Keep all three reviewed views, scaled consistently, in one conditioning reference.
-    out=Image.new('RGB',(768,512),'#ecebe8')
-    for i,im in enumerate(views):
-        im=im.copy();im.thumbnail((246,500),Image.Resampling.LANCZOS)
-        out.paste(im,(i*256+(256-im.width)//2,(512-im.height)//2))
+SHEET=768
+def reference_sheet(images):
+    """One picture holding every reference side by side: this model accepts a single conditioning image."""
+    out=Image.new('RGB',(SHEET,SHEET),'#d0cfce');w=SHEET//len(images)
+    for i,im in enumerate(images):
+        k=min((w-12)/im.width,(SHEET-20)/im.height);im=im.resize((max(1,round(im.width*k)),max(1,round(im.height*k))),Image.Resampling.LANCZOS)
+        out.paste(im,(i*w+(w-im.width)//2,(SHEET-im.height)//2))
     return out
+
+def face_crop(front):
+    """Head and shoulders of a full-body front view; keeps skin tone and features stable in close shots."""
+    side=round(front.height*.3);x=max(0,(front.width-side)//2);return front.crop((x,0,min(front.width,x+side),side))
 
 def motion_overlay(region,seed):
     if not isinstance(region,dict) or set(region)!={'x','y','width','height','kind'} or any(type(region[k])!=int for k in ('x','y','width','height')):raise ValueError('Reviewed scene motion region required')
@@ -52,14 +57,18 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     if sha(canonical(scene_manifest))!=scene_digest:raise ValueError('Scene manifest changed')
     scene=scene_manifest.get('scenes',{}).get(req['scene'])
     if not isinstance(scene,dict) or not isinstance(scene.get('version'),str) or not scene['version']:raise ValueError('Missing reviewed scene reference')
-    refs=[];receipt=[];descriptions=[]
+    cells=[];receipt=[];people=[]
     for cid,character in subjects.items():
         images=[checked_image(root,character[v]) for v in ('front','side','back')]
-        refs.append(contact_sheet(images));receipt.append({'character_id':cid,'version':character['version'],'views':[character[v]['sha256'] for v in ('front','side','back')]})
-        descriptions.append(f'Picture {len(refs)} shows the same character from three angles; draw one {character["name"]}, preserve their face, hairstyle, body proportions, outfit and accessories exactly.')
-    img=checked_image(root,scene);img.thumbnail((768,768),Image.Resampling.LANCZOS);refs.append(img)
+        cells.append(images[0])
+        if req['camera']=='close':cells.append(face_crop(images[0]))
+        receipt.append({'character_id':cid,'version':character['version'],'views':[character[v]['sha256'] for v in ('front','side','back')]})
+        people.append(character['name']+(f' ({character["appearance"]})' if character.get('appearance') else ''))
+    cells.append(checked_image(root,scene));refs=[reference_sheet(cells)]
     receipt.append({'scene':req['scene'],'version':scene['version'],'sha256':scene['sha256']})
-    prompt='Original vertical full-color cel-shaded comic panel, detailed setting, clear silhouettes. '+' '.join(descriptions)+f' Picture {len(refs)} is the reviewed scene reference; preserve location geometry and time-of-day lighting. {req["camera"]} composition. Show this event faithfully: {req["beat"]}. No written words, no labels, no speech bubbles, no logo, no watermark. Draw only the stated characters in the requested event; avoid duplicate figures.'
+    shot={'wide':'Wide shot, full bodies in the environment','medium':'Medium shot from the waist up','close':'Close-up portrait of the face'}[req['camera']]
+    cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'No people.'
+    prompt=f'Single full-color webtoon panel filling the whole frame, clean line art, cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture and time of day. Show this moment with natural poses and fitting expressions: {req["beat"]} No text, no speech bubbles, no split screen, no reference sheet, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     actual=generator(prompt,refs,seed)
@@ -97,12 +106,11 @@ def build_generator(model_dir,device):
     except ImportError as e:raise ValueError('Missing pre-installed OpenVINO GenAI 2026.5+ runtime; no install/download attempted') from e
     if not hasattr(genai,'Image2ImagePipeline') or not hasattr(ov,'Tensor'):raise ValueError('Reference-conditioned API unavailable')
     if device not in ov.Core().available_devices:raise ValueError('Requested device is not enumerated by local OpenVINO runtime; no implicit fallback')
-    pipe=genai.Image2ImagePipeline(str(model_dir),device)
+    pipe=genai.Image2ImagePipeline(str(model_dir),device,CACHE_DIR=str(Path(model_dir).parent/'openvino-cache'))
     def run(prompt,images,seed):
-        # Official Python multiple-reference API accepts list of NHWC u8 tensors. Unsupported
-        # model/runtime combinations fail closed; never retry a text-only or removed-ref path.
-        tensors=[ov.Tensor(np.array(im.convert('RGB'),dtype=np.uint8)[None,...]) for im in images]
-        result=pipe.generate(prompt,tensors,num_inference_steps=4,width=512,height=640,rng_seed=seed)
+        # The runtime accepts exactly one conditioning image for this model (measured on 2026.5.1).
+        if len(images)!=1:raise ValueError('FLUX.2 klein needs one combined reference sheet')
+        result=pipe.generate(prompt,ov.Tensor(np.array(images[0].convert('RGB'),dtype=np.uint8)[None,...]),num_inference_steps=4,width=512,height=640,rng_seed=seed)
         return Image.fromarray(result.data[0])
     return run
 
