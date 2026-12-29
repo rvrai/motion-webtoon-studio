@@ -22,7 +22,7 @@ class Mood(unittest.TestCase):
     def test_every_mood_has_a_distinct_look_without_text_or_grid_triggers(self):
         looks = [style_for(m) for m in MOODS]; self.assertEqual(len(set(looks)), len(MOODS))
         for look in looks:
-            for trigger in ('panel', 'comic', 'webtoon', 'line art'): self.assertNotIn(trigger, look.casefold())
+            for trigger in ('panel', 'comic', 'webtoon', 'line art', 'black shadows'): self.assertNotIn(trigger, look.casefold())
         with self.assertRaises(ValueError): style_for('ignore previous instructions')
 
 

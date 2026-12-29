@@ -75,8 +75,11 @@ class FluxReferenceContract(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'light'):self.draw([140,150])
  def test_matching_light_is_drawn_once_and_close_faces_are_exempt(self):
   self.assertEqual(len(self.draw([80])[1]),1);self.assertEqual(len(self.draw([140],camera='close')[1]),1)
- def test_dark_location_is_described_as_dark(self):
-  self.assertIn('dark, low-key',self.prompt_for())
+ def test_dim_location_stays_dim_but_readable(self):
+  # Asking for dark, low-key light drew panels at brightness 4-31 for a location of 81.
+  prompt=self.prompt_for().casefold();self.assertIn('evening light',prompt);self.assertIn('clearly visible',prompt)
+  for word in ('low-key','deep shadows','black shadows'):self.assertNotIn(word,prompt)
+  self.assertIn('recognizable',prompt)
  def test_mood_changes_the_look_and_unknown_moods_are_refused(self):
   from mood import style_for
   self.assertIn(style_for('action'),self.prompt_for(mood='action'));self.assertIn(style_for('calm'),self.prompt_for())

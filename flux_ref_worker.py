@@ -89,13 +89,13 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
         receipt.append({'character_id':cid,'version':character['version'],'views':[character[v]['sha256'] for v in ('front','side','back')]})
         people.append(character['name']+(f' ({character["appearance"]})' if character.get('appearance') else ''))
     plate=checked_image(root,scene);light=brightness(plate);cells.append(plate);refs=[reference_sheet(cells)]
-    tone='The whole scene is dark, low-key night-like light with a dark sky and deep shadows. ' if light<95 else 'The scene is brightly lit. ' if light>150 else ''
+    tone='Soft dim evening light as in the reference; faces, clothes and background stay clearly visible. ' if light<95 else 'The scene is brightly lit. ' if light>150 else ''
     receipt.append({'scene':req['scene'],'version':scene['version'],'sha256':scene['sha256']})
     shot={'wide':'Wide shot, full bodies in the environment','medium':'Medium shot from the waist up','close':'Close-up portrait of the face'}[req['camera']]
     cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'Nobody is present.'
     travel={'front':'','side':undrawn(req['beat'])+' They are mid-stride, seen from the side, legs apart in motion. ','back':undrawn(req['beat'])+' They are mid-stride, seen from behind, moving away into the scene. '}[view]
     if len(people)==1:travel=travel.replace('They are','The person is')
-    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {look} {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
+    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {look} {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light, clearly recognizable around the figures. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     for attempt in range(2):

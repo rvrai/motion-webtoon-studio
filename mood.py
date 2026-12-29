@@ -13,7 +13,7 @@ WORDS = {mood: re.compile(r'(?<!\w)(?:' + '|'.join(words.split()) + r')(?!\w)', 
 LOOKS = {
     'calm': 'Balanced natural colors, clean inked outlines, soft light, relaxed composition.',
     'action': 'Explosive diagonal composition, bold rough inked outlines, motion blur and flying debris, hard rim light, high contrast with one vivid accent color.',
-    'tense': 'Cold desaturated colors, heavy black shadows, sharp thin outlines, tilted camera, unsettling empty space around the figures.',
+    'tense': 'Cold desaturated colors, long blue shadows, sharp thin outlines, tilted camera, unsettling empty space around the figures.',
     'sad': 'Muted blue-grey colors, soft delicate outlines, diffused light, small figures with much quiet empty space.',
     'warm': 'Warm golden and rosy colors, soft rounded outlines, gentle glow, close friendly composition.',
     'epic': 'Monumental low camera angle, vast scale, glowing energy and drifting particles, deep rich colors, dramatic volumetric light.',
