@@ -172,6 +172,8 @@ def source_beats(body,characters):
             if label.strip().casefold() in names:speaker=names[label.strip().casefold()];text=rest.strip()
         if speaker!='narrator' and len(text)>1 and (text[0],text[-1]) in [('"','"'),('“','”'),("'","'")]:text=text[1:-1]
         spoken=re.fullmatch(r'"([^"]+)"|“([^“”]+)”',text) if speaker=='narrator' else None
+        nested=re.fullmatch(r'"([^"]+\s"\w.*)"',text) if speaker=='narrator' and not spoken else None # a quotation inside one speech
+        if nested:speaker='voice';text=nested[1].strip()
         if spoken:speaker='voice';text=(spoken[1] or spoken[2]).strip() # speech whose speaker the text does not name here
         for who,part in (quoted_parts(text,names) if speaker=='narrator' else None) or [(speaker,text)]:
             while len(part)>500:
@@ -393,12 +395,20 @@ def read_storyboard(s,chapter,count,characters,scene_manifest):
     board=json.loads(path.read_text(encoding='utf-8'));scenes=board.get('scenes') if isinstance(board,dict) else None;places=(scene_manifest or {}).get('scenes',{})
     if not isinstance(scenes,list) or len(scenes)!=count:raise ValueError(f'Storyboard for chapter {chapter} needs exactly {count} scenes')
     for i,x in enumerate(scenes,1):
-        if not isinstance(x,dict) or set(x)-{'take'}!={'location','characters','direction','camera','mood'} or type(x.get('take',0))!=int or not 0<=x.get('take',0)<=99:raise ValueError(f'Storyboard scene {i} needs location, characters, direction, camera and mood')
+        if not isinstance(x,dict) or set(x)-{'take','speakers'}!={'location','characters','direction','camera','mood'} or type(x.get('take',0))!=int or not 0<=x.get('take',0)<=99:raise ValueError(f'Storyboard scene {i} needs location, characters, direction, camera and mood')
         if x['location'] not in places:raise ValueError(f'Storyboard scene {i}: unknown location')
         if not isinstance(x['characters'],list) or len(x['characters'])>2 or len(set(x['characters']))!=len(x['characters']) or any(c not in characters for c in x['characters']):raise ValueError(f'Storyboard scene {i}: use up to 2 known characters')
         if x['camera'] not in CAMERAS or x['mood'] not in MOODS:raise ValueError(f'Storyboard scene {i}: unknown camera or mood')
+        if 'speakers' in x and (not isinstance(x['speakers'],list) or any(c!='' and c not in characters for c in x['speakers'])):raise ValueError(f'Storyboard scene {i}: unknown speaker')
         if not isinstance(x['direction'],str) or not 1<=len(x['direction'])<=500:raise ValueError(f'Storyboard scene {i}: direction must be 1-500 characters')
     return scenes
+
+def spoken_by(beats,speakers):
+    """Give each unnamed line the speaker the storyboard found; the words themselves never change."""
+    unnamed=[b for b in beats if b['speaker']=='voice']
+    if not speakers:return beats
+    if len(speakers)!=len(unnamed):raise ValueError('Storyboard speakers do not match the lines in the scene')
+    who=iter(speakers);return [{**b,'speaker':next(who) or 'voice'} if b['speaker']=='voice' else b for b in beats]
 
 def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibration=None,image_worker_url=None,qa_worker_url=None,image_timeout=120,qa_worker_id=None,scene_manifest=None,scene_digest=None):
     data=identity(s);characters=data['characters'];state=s.db.execute('SELECT title,body,state,approved_digest,candidate_digest,qa_digest FROM chapters WHERE id=?',(chapter,)).fetchone()
@@ -433,7 +443,7 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
             jobs=[({**panels[g['at']],'camera':g['camera']},g['key'],g['mood'],g['beats']) for g in group_scenes(beats,int(s.meta('scenes_per_chapter')))]
         else:jobs=[(panel,{'speaker':'narrator','text':'Someone is speaking.'} if beat['speaker']=='voice' else beat,mood,[beat]) for panel,beat,mood in zip(panels,beats,moods_for(beats))]
         board=read_storyboard(s,chapter,len(jobs),characters,scene_manifest) if image_worker_url else None
-        if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera'],'take':x.get('take',0)},{'speaker':'narrator','text':x['direction']},x['mood'],job[3],x['characters']) for job,x in zip(jobs,board)]
+        if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera'],'take':x.get('take',0)},{'speaker':'narrator','text':x['direction']},x['mood'],spoken_by(job[3],x.get('speakers')),x['characters']) for job,x in zip(jobs,board)]
         else:jobs=[(*job,None) for job in jobs]
         for number,(panel,beat,mood,dialogue,cast) in enumerate(jobs,1):
             design_refresh(s,token,seconds=max(300,image_timeout+120))

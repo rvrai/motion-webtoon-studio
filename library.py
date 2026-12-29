@@ -6,12 +6,13 @@ Everything stays on this computer. Finished chapters are verified and never redr
 from __future__ import annotations
 import argparse, html, io, json, math, re, sqlite3, sys
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, features
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
+import bubbles
 from book_import import read_book
 from studio import Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
 from local_engine import W, H, auto_run, create_identity, lock_identity
 
-RENDERER = 'gif-v3'
+RENDERER = 'gif-v4'
 FRAMES, FRAME_MS = 20, 120
 PAPER, INK, NIGHT = '#ffffff', '#141821', '#10141d'
 RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{i}' for d in ('com', 'lpt') for i in range(1, 10))}
@@ -75,10 +76,24 @@ def wrap(text, face, width):
     return lines
 
 
-def bubble_strip(dialogue):
-    """Dialogue sits in the gutter under its scene, so it never hides a face and never moves."""
+def checked_script(dialogue):
     if any('\u0590' <= c <= '\u0fff' for b in dialogue for c in b['speaker'] + b['text']) and not can_shape():
         raise ValueError('Hindi and other joined scripts cannot be drawn correctly in GIFs by this Pillow build; chapter held')
+
+
+def shapes(text, face, label=None):
+    """A few ways to break the text, so a bubble can be wide or tall to suit its picture."""
+    out = {}
+    for width in (170, 230, 290, 350, 420):
+        lines = wrap(text, face, width); w = round(max(face.getlength(x) for x in lines)) + 2 * bubbles.PAD; h = bubbles.LINE * len(lines) + 2 * bubbles.PAD - 6
+        if label: w = max(w, round(face.getlength(label) * .75) + 2 * bubbles.PAD); h += 22
+        if h < 1.25 * w: out[len(lines)] = (max(w, 84), h, lines)
+    return list(out.values()) or [(w, h, lines)]
+
+
+def bubble_strip(dialogue):
+    """Narration sits under its scene and never moves."""
+    checked_script(dialogue)
     speech, name, pad, y, boxes = font(30), font(22, True), 24, 22, []
     for i, b in enumerate(dialogue):
         narrator = b['speaker'] == 'Narrator'; named = not narrator and bool(b['speaker']); lines = wrap(b['text'], speech, W - 80 - 2 * pad)
@@ -88,6 +103,7 @@ def bubble_strip(dialogue):
         boxes.append((x, y, width, height, narrator, b['speaker'], lines)); y += height + 20
     strip = Image.new('RGB', (W, y + 12), NIGHT); d = ImageDraw.Draw(strip)
     for x, y, width, height, narrator, speaker, lines in boxes:
+        if narrator and not any(c.isalnum() for c in ''.join(lines)): d.text((x + pad, y + pad - 4), '   '.join(lines), font=speech, fill='#b8925a'); continue # a scene break
         if narrator: d.rectangle((x, y, x + width, y + height), fill='#f5ecd9', outline='#b8925a', width=3)
         else: d.rounded_rectangle((x, y, x + width, y + height), 30, fill=PAPER, outline=INK, width=3)
         ty = y + pad - 4
@@ -110,23 +126,40 @@ def moved(layer, motion, phase):
     return layer.transform((W, H), Image.Transform.AFFINE, (1 / k, 0, W / 2 - (W / 2 + dx) / k, 0, 1 / k, oy - oy / k), Image.Resampling.BICUBIC)
 
 
+def closer(art, crop):
+    """Part of the painting, enlarged; any extra room above continues it with a soft mirror image."""
+    left, top, w, h, tall, room = crop; view = art.resize((W, tall), Image.Resampling.BICUBIC, (left, top, left + w, top + h))
+    if not room: return view
+    out = Image.new('RGBA', (W, tall + room)); above = view.crop((0, 0, W, room // 4)).resize((W, room)).transpose(Image.Transpose.FLIP_TOP_BOTTOM).filter(ImageFilter.GaussianBlur(14))
+    out.paste(above, (0, 0)); out.paste(view, (0, room)); return out
+
+
 def page_gif(page, files):
     layers = []
     for l in page['layers']:
         with Image.open(io.BytesIO(files[l['src'].removeprefix('media/')])) as im: im = im.convert('RGBA')
         k = min(W / im.width, H / im.height); im = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.LANCZOS)
         canvas = Image.new('RGBA', (W, H)); canvas.paste(im, ((W - im.width) // 2, (H - im.height) // 2)); layers.append((canvas, 'push' if l['motion'] == 'none' and canvas.getchannel('A').getextrema()[0] == 255 else l['motion']))
-    strip = bubble_strip(page['dialogue']) if page['dialogue'] else Image.new('RGB', (W, 24), NIGHT)
+    still = Image.new('RGBA', (W, H), NIGHT)
+    for layer, _ in layers: still.alpha_composite(layer)
+    cast = {c: v for c, v in page.get('cast', {}).items() if 'hair' in v}; checked_script(page['dialogue']); speech = font(bubbles.FACE)
+    parts = bubbles.panels(page['dialogue'], bubbles.find_faces(still, cast), W, H, lambda item: shapes(item['text'], speech, item.get('label')), next(iter(cast), None)); tall = 0
+    for p in parts:
+        p['top'] = tall; p['over'] = bubbles.draw_bubbles(p['items'], p['boxes'], p['faces'], W, p['height'], speech); p['strip'] = bubble_strip(p['captions']) if p['captions'] else Image.new('RGB', (W, 24), NIGHT); tall += p['height'] + p['strip'].height
     frames = []
     for i in range(FRAMES):
         art = Image.new('RGBA', (W, H), NIGHT)
         for layer, motion in layers: art.alpha_composite(moved(layer, motion, i / FRAMES))
-        frame = Image.new('RGB', (W, H + strip.height)); frame.paste(art.convert('RGB'), (0, 0)); frame.paste(strip, (0, H)); frames.append(frame)
+        frame = Image.new('RGB', (W, tall), NIGHT)
+        for p in parts:
+            view = art.copy() if p['crop'] is None else closer(art, p['crop']); view.alpha_composite(p['over'])
+            frame.paste(view.convert('RGB'), (0, p['top'])); frame.paste(p['strip'], (0, p['top'] + p['height']))
+        frames.append(frame)
     # One shared palette and no dithering: still pixels stay identical, so nothing flickers.
     palette = frames[0].quantize(256, Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     frames = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
     out = io.BytesIO(); frames[0].save(out, 'GIF', save_all=True, append_images=frames[1:], duration=FRAME_MS, loop=0, disposal=1)
-    return out.getvalue(), H + strip.height
+    return out.getvalue(), tall
 
 
 # ---- publishing -----------------------------------------------------------------------------

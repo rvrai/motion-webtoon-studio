@@ -11,7 +11,7 @@ from studio import ac_connected, atomic, canonical, sha, utf8_console
 
 HERE = Path(__file__).resolve().parent
 ART_MODEL, TEXT_MODEL = HERE / 'models/FLUX.2-klein-4B-int4-ov', HERE / 'models/Qwen3-8B-int4-ov'
-BATCH, TAKES, MIN_DISK_GB = 5, 3, 5
+BATCH, TAKES, MIN_DISK_GB, PORT = 5, 3, 5, 8766
 SHEET = 'Full-body character design, one figure standing straight, facing the viewer, whole body from head to feet visible, plain light grey background, full-color painted cel shading, crisp inked outlines, modern Korean action drama illustration, no text, no logos. '
 PLACE = 'Empty place, nobody present, highly detailed full-color painted background, cel shading, crisp inked outlines, cinematic light, strong perspective depth, no text, no signs. '
 SAME = 'The exact same character as in the picture, same face, hair, clothes and shoes, '
@@ -138,7 +138,10 @@ def stage(*args):
 
 
 def start_worker(root, digest):
-    with socket.socket() as k: k.bind(('127.0.0.1', 0)); port = k.getsockname()[1]
+    port = PORT # finished pictures are saved under the worker's address, so keep the same one between runs
+    with socket.socket() as k:
+        try: k.bind(('127.0.0.1', port))
+        except OSError as e: raise RuntimeError(f'Another program is using port {port}. Close it, or another copy of this app, and press Start again') from e
     log = open(root / 'picture-worker.log', 'w', encoding='utf-8')
     w = subprocess.Popen([sys.executable, str(HERE / 'flux_ref_worker.py'), '--project', str(root), '--model-dir', str(ART_MODEL), '--model-manifest', str(HERE / 'examples/flux-upstream-inventory.json'), '--scene-manifest', str(root / 'scenes.json'), '--scene-sha256', digest, '--device', 'GPU', '--port', str(port), '--enable-local-worker'], stdout=log, stderr=subprocess.STDOUT); log.close()
     end = time.time() + 400

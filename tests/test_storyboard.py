@@ -42,6 +42,13 @@ class Storyboard(unittest.TestCase):
         self.assertIn('The policeman leans over Mira.', self.prompts[0]); self.assertIn('Nobody is present', self.prompts[1])
         self.assertEqual([b['text'] for p in candidate['pages'] for b in p['dialogue']], ['Mira waited.', 'Run!', 'The wall fell.'])
 
+    def test_named_speakers_reach_the_page_and_must_match(self):
+        scene = {'location': 'vault', 'characters': ['mira'], 'direction': 'She shouts.', 'camera': 'medium', 'mood': 'tense'}; self.board({**scene, 'speakers': ['mira']}, scene)
+        self.assertEqual([(b['speaker'], b['text']) for p in self.draw()['pages'] for b in p['dialogue']], [('narrator', 'Mira waited.'), ('mira', 'Run!'), ('narrator', 'The wall fell.')])
+
+    def test_wrong_number_of_speakers_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'speakers'): local_engine.spoken_by([{'speaker': 'voice', 'text': 'Hi'}], ['mira', 'cop'])
+
     def test_finished_pictures_survive_a_failure_and_are_not_redrawn(self):
         scene = {'location': 'vault', 'characters': ['mira'], 'direction': 'She waits.', 'camera': 'wide', 'mood': 'calm'}; self.board(scene, {**scene, 'direction': 'She runs.'})
         drawn = []; broken = [True]

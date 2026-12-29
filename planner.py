@@ -89,6 +89,15 @@ def key_for(name):
     return key
 
 
+HAIR = {'black': '#16161b', 'dark': '#1d1a1c', 'brown': '#5f4030', 'chestnut': '#6e4530', 'auburn': '#7a3f28', 'red': '#9c3b24', 'ginger': '#b05a2c', 'orange': '#c8692c', 'blonde': '#d9b870', 'blond': '#d9b870', 'golden': '#d9b060', 'grey': '#96969a', 'gray': '#96969a', 'silver': '#c4c6cc', 'white': '#e4e4e8', 'blue': '#33539c', 'purple': '#5b3f8c', 'pink': '#d884a8', 'green': '#3f7a4c'}
+
+
+def hair_color(appearance):
+    """The written hair colour is what gets drawn, so the stored one must agree with it."""
+    found = re.search(rf"\b({'|'.join(HAIR)})\b[\w\s-]{{0,25}}\bhair", appearance, re.I) or re.search(rf"\bhair (?:is |was )?({'|'.join(HAIR)})\b", appearance, re.I)
+    return HAIR[found[1].casefold()] if found else None
+
+
 def merge_found(bible, found):
     out = copy.deepcopy(bible); added = {'characters': [], 'locations': []}; out.setdefault('wearing', {})
     for x in found['locations']:
@@ -99,7 +108,7 @@ def merge_found(bible, found):
     for x in found['characters']:
         name = bounded(x['name'], 40, 'name'); key = key_for(name)
         if key in out['characters']: continue # first design wins; later chapters may not redraw anyone
-        out['characters'][key] = {'name': name, 'appearance': sentences(x['appearance'], 280, 'appearance'), **color(x, 'hair', 'skin', 'clothing', 'accessory')}; added['characters'].append(key)
+        out['characters'][key] = {'name': name, 'appearance': sentences(x['appearance'], 280, 'appearance'), **color(x, 'hair', 'skin', 'clothing', 'accessory')}; person = out['characters'][key]; person['hair'] = hair_color(person['appearance']) or person['hair']; added['characters'].append(key)
     if not out['locations']: raise ValueError('name at least one location')
     return out, added
 
@@ -138,13 +147,40 @@ def check_scene(x, usable, earlier, last):
     return {'location': x['location'], 'characters': who, 'camera': x['camera'], 'mood': x['mood'], 'direction': direction}
 
 
+def speakers_schema(usable, count):
+    return {'type': 'object', 'properties': {'speakers': {'type': 'array', 'minItems': count, 'maxItems': count, 'items': {'type': 'string', 'enum': sorted(usable['characters']) + ['other']}}}, 'required': ['speakers'], 'additionalProperties': False}
+
+
+def check_speakers(answer, usable, count):
+    who = answer['speakers']
+    if not isinstance(who, list) or len(who) != count or any(w != 'other' and w not in usable['characters'] for w in who): raise ValueError(f'give exactly {count} speakers, each from the list')
+    return ['' if w == 'other' else w for w in who]
+
+
+def name_speakers(groups, usable, model, size=16):
+    """Who says each line the book leaves unnamed: one list per scene. A failed answer only costs the names."""
+    lines = [(g, i) for g, x in enumerate(groups) for i, b in enumerate(x['beats']) if b['speaker'] == 'voice']; out = [[] for _ in groups]
+    if not lines or not usable['characters']: return [['' for b in x['beats'] if b['speaker'] == 'voice'] for x in groups]
+    cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()); done = []
+    for start in range(0, len(lines), size):
+        part = lines[start:start + size]; number = {at: n for n, at in enumerate(part, 1)}; first, last = part[0][0], part[-1][0]; text = []
+        for g in range(max(0, first - 1), last + 1):
+            for i, b in enumerate(groups[g]['beats']): text.append(f'({number[g, i]}) "{b["text"]}"' if (g, i) in number else f'"{b["text"]}"' if b['speaker'] != 'narrator' else b['text'])
+        prompt = (RULES + f'Characters:\n{cast}\n<story>\n' + '\n'.join(text) + f'\n</story>\nWho says each numbered line, 1 to {len(part)}? Use the sentences right before and after each line, and remember that people in a conversation usually take turns. '
+                  'Someone alone talks to themselves. Answer with one id per line in order; use other for anyone not listed.')
+        try: done += ask(model, prompt, speakers_schema(usable, len(part)), lambda a, last: check_speakers(a, usable, len(part)))
+        except PlanError: done += [''] * len(part)
+    for (g, _), who in zip(lines, done): out[g].append(who)
+    return out
+
+
 def relevant(bible, text, limit=12):
     """The part of a growing cast list a chapter needs: the leads, people it names, and recent or named places.
     Each person appears once, in the clothes they are wearing now."""
     low = text.casefold(); named = lambda v: any(re.search(rf'\b{re.escape(w)}\b', low) for w in re.findall(r'\w+', v['name'].casefold()) if len(w) > 2 and w not in ('the', 'old', 'young'))
     seen, wearing, recent = bible.get('seen', {}), bible.get('wearing', {}), bible.get('recent', []); people = {k: v for k, v in bible['characters'].items() if 'base' not in v}; places = bible['locations']
-    leads = sorted(people, key=lambda k: -seen.get(k, 0))[:2]; keep = (leads + [k for k in people if k not in leads and named(people[k])])[:limit]
-    spots = list(dict.fromkeys([k for k in recent[-6:] if k in places] + [k for k in places if named(places[k])] + list(places)))[:limit]
+    leads = sorted((k for k in people if seen.get(k)), key=lambda k: -seen[k])[:1]; keep = (leads + [k for k in people if k not in leads and named(people[k])])[:limit]
+    spots = list(dict.fromkeys([k for k in recent[-2:] if k in places] + [k for k in places if named(places[k])] or list(places)))[:limit]
     return {'characters': {wearing.get(k, k): bible['characters'][wearing.get(k, k)] for k in keep}, 'locations': {k: places[k] for k in spots}}
 
 
@@ -183,6 +219,7 @@ def plan_chapter(groups, bible, model):
                   'Plan one picture for this scene. direction: one sentence, under 35 words, showing the most striking moment that really happens in the scene text: who does what, pose, expression, important objects. If it is thoughts or explanation, show what is being described. '
                   'No spoken words. characters: at most 2, only those visible in this moment; use nobody when the picture shows only a place, crowd or object. camera: close for faces and feelings, medium for people acting or talking, wide for places and action; do not mention the camera in direction. mood: the feeling of the scene.')
         scenes.append(ask(model, prompt, scene_schema(usable, cameras), lambda a, last: check_scene(a, usable, [x['direction'] for x in scenes], last)))
+    for x, who in zip(scenes, name_speakers(groups, usable, model)): x['speakers'] = who
     used = list(dict.fromkeys(x['location'] for x in scenes)); updated['recent'] = [k for k in updated.get('recent', []) if k not in used][-10:] + used
     seen = updated.setdefault('seen', {})
     for k in (updated['characters'][c].get('base', c) for x in scenes for c in x['characters']): seen[k] = seen.get(k, 0) + 1

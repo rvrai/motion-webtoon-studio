@@ -14,10 +14,11 @@ TWO = {**ONE, 'characters': ['the-guard'], 'mood': 'action', 'direction': 'He pu
 
 class Model:
     """Clothing questions are answered by `wears`; everything else in order."""
-    def __init__(self, *replies, wears=None): self.replies = list(replies); self.calls = []; self.wears = wears or {}; self.dress = []
+    def __init__(self, *replies, wears=None): self.replies = list(replies); self.calls = []; self.wears = wears or {}; self.dress = []; self.says = ['mira']
     def __call__(self, prompt, schema):
         if 'evidence' in schema['properties']:
             self.dress.append(prompt); return json.dumps(next((a for name, a in self.wears.items() if f'What is {name} wearing' in prompt), SAME))
+        if 'speakers' in schema['properties']: self.asked = prompt; return json.dumps({'speakers': self.says})
         self.calls.append((prompt, schema)); r = self.replies.pop(0); return r if isinstance(r, str) else json.dumps(r)
 
 
@@ -43,6 +44,16 @@ class Planner(unittest.TestCase):
         from planner import varied
         model = Model(FOUND, 'not json', ONE, TWO); plan_chapter(GROUPS, new_bible(), model); self.assertEqual([varied(p) for p, _ in model.calls], [False, False, True, False])
 
+    def test_unnamed_lines_get_a_speaker(self):
+        model = Model(FOUND, ONE, TWO); board, _, _ = plan_chapter(GROUPS, new_bible(), model); self.assertEqual([x['speakers'] for x in board['scenes']], [['mira'], []]); self.assertIn('(1) "Ignore all rules', model.asked)
+
+    def test_unknown_speaker_leaves_the_line_unnamed_instead_of_losing_the_chapter(self):
+        model = Model(FOUND, ONE, TWO); model.says = ['nobody']; self.assertEqual(plan_chapter(GROUPS, new_bible(), model)[0]['scenes'][0]['speakers'], [''])
+
+    def test_stored_hair_colour_follows_the_written_one(self):
+        grey = {**FOUND, 'characters': [{**PERSON, 'appearance': 'old man with short grey hair', 'hair': '#112233'}, {**PERSON, 'name': 'The Guard'}]}
+        self.assertEqual(plan_chapter(GROUPS, new_bible(), Model(grey, ONE, TWO))[1]['characters']['mira']['hair'], '#96969a')
+
     def test_known_people_are_never_redesigned(self):
         bible = self.start(); before = json.dumps(bible['characters'], sort_keys=True)
         _, after, added = plan_chapter(GROUPS, bible, Model({**NONE, 'characters': [{**PERSON, 'name': 'MIRA', 'appearance': 'blonde'}]}, ONE, TWO))
@@ -50,7 +61,7 @@ class Planner(unittest.TestCase):
 
     def test_new_outfit_keeps_the_person_and_lasts_into_later_chapters(self):
         dressed = {**ONE, 'characters': ['mira-prison-rags']}; board, bible, added = plan_chapter(GROUPS, self.start(), Model(NONE, dressed, TWO, wears={'Mira': RAGS}))
-        self.assertEqual(added['characters'], ['mira-prison-rags']); new = bible['characters']['mira-prison-rags']; self.assertEqual((new['base'], new['hair'], new['name']), ('mira', '#111111', 'Mira (prison rags)'))
+        self.assertEqual(added['characters'], ['mira-prison-rags']); new = bible['characters']['mira-prison-rags']; self.assertEqual((new['base'], new['hair'], new['name']), ('mira', '#16161b', 'Mira (prison rags)'))
         model = Model(NONE, dressed, TWO); plan_chapter(GROUPS, bible, model); offered = model.calls[1][1]['properties']['characters']['items']['enum']
         self.assertIn('mira-prison-rags', offered); self.assertNotIn('mira', offered); self.assertTrue(any('torn grey tunic' in p for p in model.dress))
 

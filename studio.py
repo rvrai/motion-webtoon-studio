@@ -277,7 +277,7 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
             for bubble in page['dialogue']:
                 if bubble['speaker'] not in characters and bubble['speaker'] not in ('narrator','voice'):raise ValueError('Unknown dialogue speaker')
                 if not isinstance(bubble['text'],str) or not 0<len(bubble['text'])<=500:raise ValueError('Dialogue text invalid')
-                item={'speaker':characters[bubble['speaker']]['name'] if bubble['speaker'] in characters else '' if bubble['speaker']=='voice' else 'Narrator','text':bubble['text']}
+                item={'by':bubble['speaker'] if bubble['speaker'] in characters else None,'speaker':characters[bubble['speaker']]['name'] if bubble['speaker'] in characters else '' if bubble['speaker']=='voice' else 'Narrator','text':bubble['text']}
                 if 'placement' in bubble:
                     anchor=bubble['placement']
                     if not isinstance(anchor,dict) or set(anchor)!={'x','y','width','style','tail'} or any(type(anchor[k])!=int for k in ('x','y','width')):raise ValueError('Invalid dialogue anchor')
@@ -287,7 +287,8 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
                 bubbles.append(item)
             aspect=page.get('aspect',[4,5])
             if not isinstance(aspect,list) or len(aspect)!=2 or any(type(x)!=int or not 1<=x<=4096 for x in aspect) or not .45<=aspect[0]/aspect[1]<=1.2:raise ValueError('Unsafe aspect ratio')
-            pages.append({'layers':layers,'dialogue':bubbles,'continuity':page['continuity'],'aspect':aspect})
+            cast={cid:{k:characters[cid][k] for k in ('hair','skin') if k in characters[cid]} for layer in page['layers'] for cid in layer.get('character_refs',{})}
+            pages.append({'cast':cast,'layers':layers,'dialogue':bubbles,'continuity':page['continuity'],'aspect':aspect})
         return row['title'],pages,files,sha(canonical(plan))
     def _render(self,title,pages):
         esc=lambda v:html.escape(str(v),quote=True)
