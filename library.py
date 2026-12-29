@@ -168,6 +168,23 @@ def approve_chapter(s, chapter):
     row = s.db.execute('SELECT state,candidate_digest FROM chapters WHERE id=?', (chapter,)).fetchone()
     if not row or row['state'] != 'blocked' or not row['candidate_digest']: raise ValueError(f'Chapter {chapter} has no drawn panels waiting for review')
     s.approve_plan(chapter)
+    for f in (s.root / 'cache' / f'{chapter:04}').glob('*.json'): f.unlink() # the approved chapter holds these pictures
+
+
+def redraw(s, chapter, pages):
+    """pages: {page number: new description, or None to try the same one again}. Other pages are reused."""
+    row = s.db.execute('SELECT state,candidate_digest,approved_digest FROM chapters WHERE id=?', (chapter,)).fetchone()
+    if not row or row['state'] != 'blocked' or not row['candidate_digest'] or row['approved_digest']: raise ValueError(f'Chapter {chapter} has no drawn panels waiting for review')
+    path = s.root / 'storyboards' / f'{chapter:04}.json'
+    if not path.exists(): raise ValueError(f'Chapter {chapter} has no storyboard to redraw from')
+    board = json.loads(path.read_text(encoding='utf-8'))
+    if not pages or any(not 1 <= p <= len(board['scenes']) for p in pages): raise ValueError(f"Choose a page from 1 to {len(board['scenes'])}")
+    for page, words in pages.items():
+        scene = board['scenes'][page - 1]; scene['take'] = scene.get('take', 0) + 1
+        if words: scene['direction'] = words
+    # Release the old drawing first: a stop here only means the same pages are assembled again.
+    s.db.execute("UPDATE chapters SET state='queued',reason=NULL,candidate_digest=NULL,qa_digest=NULL WHERE id=? AND state='blocked' AND approved_digest IS NULL", (chapter,))
+    atomic(path, canonical(board))
 
 
 def run(s, allow_battery=False):
@@ -184,13 +201,15 @@ def main(argv=None):
     q = sub.add_parser('add'); q.add_argument('story'); q.add_argument('--title'); q.add_argument('--part-size', type=int, default=10); q.add_argument('--scenes', type=int, default=14)
     q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec'); q.add_argument('--art', help='folder with <id>-front.png, <id>-side.png and <id>-back.png')
     q = sub.add_parser('approve-chapter'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('--reviewed', action='store_true')
+    q = sub.add_parser('redraw'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('page', type=int); q.add_argument('--description')
     q = sub.add_parser('approve-characters'); q.add_argument('novel'); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('run'); q.add_argument('novel'); q.add_argument('--allow-battery', action='store_true')
     q = sub.add_parser('status'); q.add_argument('novel'); a = p.parse_args(argv); s = None
     try:
         if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size, a.scenes)); return 0
         s = open_novel(Path(a.library) / folder_name(a.novel))
-        if a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8')), a.art); print('Review the sheets in', s.root / 'assets' / 'identity')
+        if a.cmd == 'redraw': redraw(s, a.chapter, {a.page: a.description}); print('Page', a.page, 'will be redrawn on the next run')
+        elif a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8')), a.art); print('Review the sheets in', s.root / 'assets' / 'identity')
         elif a.cmd == 'approve-characters':
             if not a.reviewed: raise ValueError('Look at the character sheets first, then add --reviewed')
             lock_identity(s); print('Characters approved')

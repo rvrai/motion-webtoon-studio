@@ -96,7 +96,9 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     travel={'front':'','side':undrawn(req['beat'])+' They are mid-stride, seen from the side, legs apart in motion. ','back':undrawn(req['beat'])+' They are mid-stride, seen from behind, moving away into the scene. '}[view]
     if len(people)==1:travel=travel.replace('They are','The person is')
     prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {look} {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light, clearly recognizable around the figures. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
-    seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
+    take=req.get('take',0)
+    if type(take)!=int or not 0<=take<=99:raise ValueError('Take must be 0-99')
+    seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]+([take] if take else [])))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     for attempt in range(2):
         actual=generator(prompt,refs,(seed+attempt*1000003)%2**32)
