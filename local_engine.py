@@ -249,10 +249,10 @@ def panel_layer(s,scene,beat,panel,characters,source_hash,prior_subject):
         prop=Image.new('RGBA',(W,H));d=Draw.Draw(prop);d.ellipse((535,530,650,645),fill=(255,212,117,92));d.rounded_rectangle((565,555,620,627),8,fill=(250,191,80),outline=(57,48,67),width=5);d.arc((572,532,614,562),180,360,fill=(57,48,67),width=5);save(prop,'prop',type='accessory',layer={'motion':'glow','alt':'Glowing lantern'})
     return layers,(chosen[-1] if chosen else prior_subject)
 
-def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None,context='',mood='calm'):
+def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None,context='',mood='calm',cast=None):
     Image,_,_,_=pillow();body=beat['text'];subjects=[beat['speaker']] if beat['speaker']!='narrator' else [k for k,c in characters.items() if mentions(body,c['name'])]
     if not subjects and prior:subjects=[prior]
-    subjects=subjects[:2]
+    subjects=(subjects if cast is None else cast)[:2]
     req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'speaker':beat['speaker'],'context':context,'mood':mood,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
     res=request_local_json(url,req,timeout=timeout,max_response=12*1024*1024)
     if res.get('schema')!='motion-webtoon-image-v1' or res.get('identity_digest')!=s.meta('identity_digest') or not isinstance(res.get('layers'),list) or not 1<=len(res['layers'])<=6:raise ValueError('Invalid provider image response/provenance')
@@ -345,6 +345,21 @@ def prepare_auto_chapter(s,chapter,worker_url=None,layout=None,calibration=None,
     finally:
         if s.meta('design_token')==token:design_refresh(s,token,release=True)
 
+def read_storyboard(s,chapter,count,characters,scene_manifest):
+    """Optional art direction per scene. It chooses pictures only; story text always comes from the book."""
+    path=s.root/'storyboards'/f'{chapter:04}.json'
+    if not path.exists():return None
+    from mood import MOODS
+    board=json.loads(path.read_text(encoding='utf-8'));scenes=board.get('scenes') if isinstance(board,dict) else None;places=(scene_manifest or {}).get('scenes',{})
+    if not isinstance(scenes,list) or len(scenes)!=count:raise ValueError(f'Storyboard for chapter {chapter} needs exactly {count} scenes')
+    for i,x in enumerate(scenes,1):
+        if not isinstance(x,dict) or set(x)!={'location','characters','direction','camera','mood'}:raise ValueError(f'Storyboard scene {i} needs location, characters, direction, camera and mood')
+        if x['location'] not in places:raise ValueError(f'Storyboard scene {i}: unknown location')
+        if not isinstance(x['characters'],list) or len(x['characters'])>2 or len(set(x['characters']))!=len(x['characters']) or any(c not in characters for c in x['characters']):raise ValueError(f'Storyboard scene {i}: use up to 2 known characters')
+        if x['camera'] not in CAMERAS or x['mood'] not in MOODS:raise ValueError(f'Storyboard scene {i}: unknown camera or mood')
+        if not isinstance(x['direction'],str) or not 1<=len(x['direction'])<=500:raise ValueError(f'Storyboard scene {i}: direction must be 1-500 characters')
+    return scenes
+
 def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibration=None,image_worker_url=None,qa_worker_url=None,image_timeout=120,qa_worker_id=None,scene_manifest=None,scene_digest=None):
     data=identity(s);characters=data['characters'];state=s.db.execute('SELECT title,body,state,approved_digest,candidate_digest,qa_digest FROM chapters WHERE id=?',(chapter,)).fetchone()
     if not state or state['state'] in ('working','done'):raise ValueError('Chapter unavailable for automatic design')
@@ -353,6 +368,8 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
     source_hash=sha(canonical([state['title'],state['body']]));beats=source_beats(state['body'],characters)
     engine='explicit-local-image-provider-v1' if image_worker_url else 'procedural-ink-v1'
     configuration={'text_worker_url':worker_url,'image_worker_url':image_worker_url,'scene_manifest_sha256':scene_digest,'calibration_sha256':sha(canonical(calibration)) if calibration is not None else None}
+    boardfile=s.root/'storyboards'/f'{chapter:04}.json'
+    if image_worker_url and boardfile.exists():configuration['storyboard_sha256']=sha(boardfile.read_bytes())
     if state['candidate_digest']:
         digest=state['candidate_digest']
         path=s.root/'candidates'/f'{chapter:04}-{digest}.json'
@@ -375,10 +392,13 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
             from scenes import group_scenes
             jobs=[({**panels[g['at']],'camera':g['camera']},g['key'],g['mood'],g['beats']) for g in group_scenes(beats,int(s.meta('scenes_per_chapter')))]
         else:jobs=[(panel,{'speaker':'narrator','text':'Someone is speaking.'} if beat['speaker']=='voice' else beat,mood,[beat]) for panel,beat,mood in zip(panels,beats,moods_for(beats))]
-        for panel,beat,mood,dialogue in jobs:
+        board=read_storyboard(s,chapter,len(jobs),characters,scene_manifest) if image_worker_url else None
+        if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera']},{'speaker':'narrator','text':x['direction']},x['mood'],job[3],x['characters']) for job,x in zip(jobs,board)]
+        else:jobs=[(*job,None) for job in jobs]
+        for panel,beat,mood,dialogue,cast in jobs:
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause before design publication')
-            pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context=context,mood=mood) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
+            pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context='' if board else context,mood=mood,cast=cast) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause after panel inference; candidate not published')
             context=next((b['text'] for b in reversed(dialogue) if b['speaker']=='narrator'),context)

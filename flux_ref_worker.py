@@ -8,7 +8,7 @@ from pathlib import Path
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from PIL import Image,ImageDraw,ImageFilter,ImageStat
 from studio import canonical,sha,sha_file,memory_available_gb
-from local_engine import W,H,SCENES,CAMERAS,png_bytes
+from local_engine import W,H,CAMERAS,png_bytes
 from mood import style_for
 from flux_upstream import MODEL_ID,REVISION,EXPECTED
 HEX=re.compile(r'^[0-9a-f]{64}$')
@@ -74,7 +74,7 @@ def motion_overlay(region,seed):
 
 def render_request(req,project,scene_manifest,scene_digest,generator):
     root=Path(project).resolve();identity=json.loads((root/'assets'/'identity.json').read_text(encoding='utf-8'));identity_sha=sha(canonical(identity))
-    if req.get('schema')!='motion-webtoon-image-v1' or req.get('width')!=W or req.get('height')!=H or req.get('scene') not in SCENES or req.get('camera') not in CAMERAS or req.get('identity_digest')!=identity_sha:raise ValueError('Invalid request or changed identity')
+    if req.get('schema')!='motion-webtoon-image-v1' or req.get('width')!=W or req.get('height')!=H or not isinstance(req.get('scene'),str) or req.get('camera') not in CAMERAS or req.get('identity_digest')!=identity_sha:raise ValueError('Invalid request or changed identity')
     if not isinstance(req.get('beat'),str) or not 1<=len(req['beat'])<=500 or not isinstance(req.get('context',''),str) or len(req.get('context',''))>500 or not isinstance(req.get('speaker','narrator'),str):raise ValueError('Bounded source beat required')
     characters=identity['characters'];subjects=req.get('subjects')
     if not isinstance(subjects,dict) or len(subjects)>2 or any(k not in characters or v!=characters[k] for k,v in subjects.items()):raise ValueError('Unapproved reference subject')
@@ -101,7 +101,7 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     for attempt in range(2):
         actual=generator(prompt,refs,(seed+attempt*1000003)%2**32)
         if not isinstance(actual,Image.Image) or actual.width<256 or actual.height<256 or actual.width>2048 or actual.height>2048:raise ValueError('Actual generated image missing or invalid')
-        if req['camera']=='close' or abs(brightness(actual)-light)<=MAX_LIGHT_SHIFT:break
+        if req['camera']=='close' or abs(brightness(actual)-light)<=MAX_LIGHT_SHIFT+(5 if req.get('mood')=='tense' else 0):break # tense art is meant to run darker
     else:raise ValueError('Panel light does not match its location after a redraw; held for review')
     # Preserve original generated aspect rather than stretching faces. Model is asked to render 512x640.
     if abs(actual.width/actual.height-W/H)>.03:raise ValueError('Generated aspect mismatch; hold, no distortive resize')

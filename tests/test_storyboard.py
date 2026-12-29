@@ -1,0 +1,55 @@
+"""A storyboard names each scene's location, cast and action; it can never change the story text."""
+import json, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from studio import Studio, atomic, canonical, sha
+import local_engine
+from local_engine import create_identity, lock_identity, prepare_auto_chapter, png_bytes
+from flux_ref_worker import render_request
+
+COLORS = {'hair': '#252738', 'skin': '#E9AD87', 'clothing': '#EAA849', 'accessory': '#68CFC7'}
+URL = 'http://127.0.0.1:9/render'
+
+
+class Storyboard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.s = Studio(self.tmp.name)
+        self.s.import_story('Chapter 1\nMira waited.\n\n"Run!"\n\nThe wall fell.'); self.s.setmeta('scenes_per_chapter', 2)
+        create_identity(self.s, {'characters': {'mira': {'name': 'Mira', **COLORS}, 'cop': {'name': 'Old policeman', **COLORS}}}); lock_identity(self.s)
+        plate = png_bytes(Image.new('RGB', (256, 320), '#336688')); atomic(self.s.root / 'assets/scenes/vault.png', plate)
+        self.manifest = {'scenes': {'vault': {'file': 'assets/scenes/vault.png', 'sha256': sha(plate), 'version': 'v1', 'motion_region': {'x': 60, 'y': 55, 'width': 30, 'height': 20, 'kind': 'mist'}}}}
+        self.digest = sha(canonical(self.manifest)); self.sent = []; self.prompts = []
+
+    def tearDown(self):
+        self.s.close(); self.tmp.cleanup()
+
+    def board(self, *scenes): atomic(self.s.root / 'storyboards' / '0001.json', canonical({'scenes': list(scenes)}))
+
+    def draw(self):
+        def artist(prompt, refs, seed): self.prompts.append(prompt); return Image.new('RGB', (512, 640), (90 + len(self.prompts), 100, 110))
+        def worker(url, req, **k): self.sent.append(req); return render_request(req, self.s.root, self.manifest, self.digest, artist)
+        with patch.object(local_engine, 'request_local_json', worker):
+            try: prepare_auto_chapter(self.s, 1, image_worker_url=URL, scene_manifest=self.manifest, scene_digest=self.digest)
+            except ValueError as e: self.assertIn('review and approve', str(e))
+        return json.loads(next((self.s.root / 'candidates').glob('0001-*.json')).read_text(encoding='utf-8'))
+
+    def test_scenes_use_their_named_location_cast_and_action(self):
+        self.board({'location': 'vault', 'characters': ['cop', 'mira'], 'direction': 'The policeman leans over Mira.', 'camera': 'medium', 'mood': 'tense'},
+                   {'location': 'vault', 'characters': [], 'direction': 'The empty room goes dark.', 'camera': 'wide', 'mood': 'sad'})
+        candidate = self.draw()
+        self.assertEqual([(r['scene'], sorted(r['subjects']), r['camera'], r['mood']) for r in self.sent], [('vault', ['cop', 'mira'], 'medium', 'tense'), ('vault', [], 'wide', 'sad')])
+        self.assertIn('The policeman leans over Mira.', self.prompts[0]); self.assertIn('Nobody is present', self.prompts[1])
+        self.assertEqual([b['text'] for p in candidate['pages'] for b in p['dialogue']], ['Mira waited.', 'Run!', 'The wall fell.'])
+
+    def test_storyboard_that_does_not_fit_is_refused_before_drawing(self):
+        good = {'location': 'vault', 'characters': [], 'direction': 'x', 'camera': 'wide', 'mood': 'calm'}
+        for board in ([good], [good, {**good, 'location': 'moon'}], [good, {**good, 'characters': ['nobody']}], [good, {**good, 'camera': 'up'}], [good, {**good, 'mood': 'odd'}], [good, {**good, 'direction': 'x' * 501}]):
+            self.board(*board)
+            with self.subTest(board[-1]), self.assertRaisesRegex(ValueError, 'Storyboard'):
+                with patch.object(local_engine, 'request_local_json', side_effect=AssertionError('must not draw')):
+                    prepare_auto_chapter(self.s, 1, image_worker_url=URL, scene_manifest=self.manifest, scene_digest=self.digest)
+
+
+if __name__ == '__main__':
+    unittest.main()
