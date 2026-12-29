@@ -38,6 +38,18 @@ class Text(HTMLParser):
         return [(h, t) for h, t in clean if t]
 
 
+def with_titles(docs, titles):
+    """The table of contents names the chapters; files it does not list continue the one before."""
+    plain = lambda s: re.sub(r'\W+', '', s).casefold(); out, number = [], 0
+    for doc, title in zip(docs, titles):
+        blocks = [t for _, t in doc]
+        if title:
+            number += 1; out.append(title if any(_headings(title)) else f'Chapter {number}: {title}')
+            if len(blocks) > 1 and plain(blocks[0]) == plain(title): blocks = blocks[1:]
+        out += blocks
+    return '\n\n'.join(out)
+
+
 def read_epub(path):
     try:
         with zipfile.ZipFile(path) as z:
@@ -59,14 +71,20 @@ def read_epub(path):
             if 'META-INF/encryption.xml' in z.namelist():
                 locked = {posixpath.normpath(unquote(e.get('URI', ''))) for e in xml('META-INF/encryption.xml').iter() if e.tag.endswith('CipherReference')}
                 if locked & set(pages): raise ValueError('This EPUB is copy-protected and cannot be read; use an unprotected copy you have the rights to')
-            docs = []; size = 0
+            titles = {}
+            for name in (n for n in z.namelist() if n.lower().endswith('.ncx')):
+                for point in (e for e in xml(name).iter() if e.tag.endswith('navPoint')):
+                    label = next((e.text for e in point.iter() if e.tag.endswith('}text') or e.tag == 'text'), None); src = next((e.get('src') for e in point.iter() if e.tag.endswith('content')), None)
+                    if label and src: titles.setdefault(posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(src.split('#')[0]))), ' '.join(label.split()))
+            docs = []; listed = []; size = 0
             for name in pages:
                 data = load(name); size += len(data)
                 if size > 4 * MAX_STORY: raise ValueError('This EPUB holds too much text')
                 parser = Text(); parser.feed(data.decode('utf-8-sig', errors='strict')); parser.close()
-                if parser.result(): docs.append(parser.result())
+                if parser.result(): docs.append(parser.result()); listed.append(titles.get(name))
     except (zipfile.BadZipFile, KeyError, StopIteration, ElementTree.ParseError, UnicodeDecodeError, TypeError) as e:
         raise ValueError('This EPUB is damaged or not a real EPUB file') from e
+    if sum(map(bool, listed)) >= 2: return with_titles(docs, listed)
     text = '\n\n'.join(t for doc in docs for _, t in doc)
     if any(_headings(text)): return text
     # Chapters titled only by name: number them so the importer can split the book.

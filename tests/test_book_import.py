@@ -45,6 +45,13 @@ class BookImport(unittest.TestCase):
         text = read_book(epub(self.d / 'a.epub', ['<h2>The Gate</h2><p>One.</p>', '<h2>The Mist</h2><p>Two.</p>']))
         self.assertEqual(split_story(text), [('Chapter 1: The Gate', 'One.'), ('Chapter 2: The Mist', 'Two.')])
 
+    def test_epub_titles_come_from_its_table_of_contents(self):
+        # Real case: 592 chapter files with no headings, titles only in toc.ncx, a few titles repeated in the body.
+        toc = '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>' + ''.join(
+            f'<navPoint><navLabel><text>{t}</text></navLabel><content src="t%20{i}.xhtml#top"/></navPoint>' for i, t in ((0, 'Chapter 1 The Gate'), (1, 'Chapter 2 Mira’s Dream'), (3, 'Chatper 3 Black Door'))) + '</navMap></ncx>'
+        book = epub(self.d / 'a.epub', ['<p>One.</p>', "<p>Chapter 2 Mira's Dream</p><p>Two.</p>", '<p>Still two.</p>', '<p>Three.</p>'], [('OPS/toc.ncx', toc)])
+        self.assertEqual(split_story(read_book(book)), [('Chapter 1 The Gate', 'One.'), ('Chapter 2 Mira’s Dream', 'Two.\n\nStill two.'), ('Chapter 3: Chatper 3 Black Door', 'Three.')])
+
     def test_protected_epub_is_refused(self):
         lock = ('META-INF/encryption.xml', '<encryption><CipherReference URI="OPS/t%200.xhtml"/></encryption>')
         with self.assertRaisesRegex(ValueError, 'protected'): read_book(epub(self.d / 'a.epub', ['<p>x</p>'], [lock]))
