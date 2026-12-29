@@ -148,29 +148,35 @@ def check_scene(x, usable, earlier, last):
 
 
 def speakers_schema(usable, count):
-    return {'type': 'object', 'properties': {'speakers': {'type': 'array', 'minItems': count, 'maxItems': count, 'items': {'type': 'string', 'enum': sorted(usable['characters']) + ['other']}}}, 'required': ['speakers'], 'additionalProperties': False}
+    line = {'type': 'object', 'properties': {'line': {'type': 'integer'}, 'speaker': {'type': 'string', 'enum': sorted(usable['characters']) + ['other']}}, 'required': ['line', 'speaker'], 'additionalProperties': False}
+    return {'type': 'object', 'properties': {'lines': {'type': 'array', 'minItems': count, 'maxItems': count, 'items': line}}, 'required': ['lines'], 'additionalProperties': False}
 
 
 def check_speakers(answer, usable, count):
-    who = answer['speakers']
-    if not isinstance(who, list) or len(who) != count or any(w != 'other' and w not in usable['characters'] for w in who): raise ValueError(f'give exactly {count} speakers, each from the list')
+    who = [x['speaker'] for x in answer['lines']]
+    if len(who) != count or any(w != 'other' and w not in usable['characters'] for w in who): raise ValueError(f'give exactly {count} speakers, each from the list')
     return ['' if w == 'other' else w for w in who]
 
 
-def name_speakers(groups, usable, model, size=16):
-    """Who says each line the book leaves unnamed: one list per scene. A failed answer only costs the names."""
-    lines = [(g, i) for g, x in enumerate(groups) for i, b in enumerate(x['beats']) if b['speaker'] == 'voice']; out = [[] for _ in groups]
-    if not lines or not usable['characters']: return [['' for b in x['beats'] if b['speaker'] == 'voice'] for x in groups]
-    cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()); done = []
-    for start in range(0, len(lines), size):
-        part = lines[start:start + size]; number = {at: n for n, at in enumerate(part, 1)}; first, last = part[0][0], part[-1][0]; text = []
-        for g in range(max(0, first - 1), last + 1):
-            for i, b in enumerate(groups[g]['beats']): text.append(f'({number[g, i]}) "{b["text"]}"' if (g, i) in number else f'"{b["text"]}"' if b['speaker'] != 'narrator' else b['text'])
-        prompt = (RULES + f'Characters:\n{cast}\n<story>\n' + '\n'.join(text) + f'\n</story>\nWho says each numbered line, 1 to {len(part)}? Use the sentences right before and after each line, and remember that people in a conversation usually take turns. '
-                  'Someone alone talks to themselves. Answer with one id per line in order; use other for anyone not listed.')
-        try: done += ask(model, prompt, speakers_schema(usable, len(part)), lambda a, last: check_speakers(a, usable, len(part)))
-        except PlanError: done += [''] * len(part)
-    for (g, _), who in zip(lines, done): out[g].append(who)
+def name_speakers(groups, usable, model):
+    """Who says each line the book leaves unnamed: one list per scene. A failed answer only costs the names.
+    One scene at a time: asking about many at once made the model swap whole conversations."""
+    out = []; cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()); before = []
+    for g, x in enumerate(groups):
+        count = sum(b['speaker'] == 'voice' for b in x['beats']); who = [''] * count
+        if count and usable['characters']:
+            text = list(before[-8:]); n = 0
+            for b in x['beats']:
+                if b['speaker'] == 'voice': n += 1; text.append(f'({n}) "{b["text"]}"')
+                else: text.append(b['text'] if b['speaker'] == 'narrator' else f'{b["speaker"]}: "{b["text"]}"')
+            after = groups[g + 1]['beats'][0] if g + 1 < len(groups) else None
+            if after and after['speaker'] == 'narrator': text.append(after['text'])
+            prompt = (RULES + f'Characters:\n{cast}\n<story>\n' + '\n'.join(text) + f'\n</story>\nWho says each numbered line, 1 to {count}? '
+                      'A line that follows "he turned to X:" is said TO X, not by X. A question and its answer come from different people. A sentence about what someone does right before a line usually means that person says it. '
+                      'Someone alone talks to themselves. Use other for anyone not listed.')
+            try: who = ask(model, prompt, speakers_schema(usable, count), lambda a, last: check_speakers(a, usable, count))
+            except PlanError: pass
+        names = iter(who); before = [b['text'] if b['speaker'] == 'narrator' else f'{(next(names) if b["speaker"] == "voice" else b["speaker"]) or "someone"}: "{b["text"]}"' for b in x['beats']]; out.append(who)
     return out
 
 

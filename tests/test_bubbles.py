@@ -56,7 +56,7 @@ class Bubbles(unittest.TestCase):
     def test_nobody_is_invented_in_an_empty_place(self): self.assertEqual(find_faces(scene(), {'sunny': SUNNY}), {})
 
     def test_bubbles_avoid_faces_and_each_other_and_read_downwards(self):
-        faces = {'sunny': (.75, .4, .1), 'cop': (.25, .25, .1)}; dialogue = talk(('cop', 'Where does this old road lead to?'), ('sunny', 'Nobody here has ever told me that.'), ('cop', 'Listen carefully.'), (None, 'He nodded.'), ('sunny', 'A long answer that keeps going. ' * 12))
+        faces = {'sunny': (.75, .4, .1), 'cop': (.25, .25, .1)}; dialogue = talk(('cop', 'How far is it to the lighthouse?'), ('sunny', 'Two days, if the road holds.'), ('cop', 'Then we leave now.'), (None, 'He nodded.'), ('sunny', 'A long answer that keeps going. ' * 12))
         for p in self.lay(dialogue, faces):
             for i, b in enumerate(p['boxes']):
                 self.assertTrue(0 <= b[0] and b[2] <= W and 0 <= b[1] and b[3] <= p['height'])
@@ -64,16 +64,16 @@ class Bubbles(unittest.TestCase):
                 for other in p['boxes'][:i]: self.assertFalse(touching(b, other)); self.assertGreater(b[1], other[1])
 
     def test_every_word_survives_in_order(self):
-        text = 'If you get a combat Aspect, things will be easier… Well, almost. ' * 7 + 'word' * 60; self.assertEqual(''.join(' '.join(split_text(text)).split()), ''.join(text.split()))
+        text = 'When the tide turns, the lower gate opens… Mostly, anyway. ' * 7 + 'word' * 60; self.assertEqual(''.join(' '.join(split_text(text)).split()), ''.join(text.split()))
         dialogue = talk(('cop', text.strip()), (None, 'It was dark.'), ('sunny', 'Oh.')); parts = self.lay(dialogue, {'cop': (.5, .3, .12)})
         self.assertEqual(''.join(''.join(i['text'].split()) for p in parts for i in p['items']), ''.join((text + 'Oh.').split())); self.assertEqual([c['text'] for p in parts for c in p['captions']], ['It was dark.'])
 
     def test_big_close_up_still_keeps_the_face_clear(self):
-        for p in self.lay(talk(('cop', 'The situation you are in and the tools you have should be within your abilities, at least. ' * 4)), {'sunny': (.5, .35, .24)}):
+        for p in self.lay(talk(('cop', 'The lamp must stay lit until the last boat is home, whatever the weather does tonight. ' * 4)), {'sunny': (.5, .35, .24)}):
             self.assertIn('sunny', p['faces']); self.assertFalse(any(touching(b, heads(p['faces'], W, p['height'])['sunny']) for b in p['boxes']))
 
     def test_kinds_of_text(self):
-        k = lambda t, who='Narrator': kind({'speaker': who, 'text': t}); self.assertEqual([k("'What?'"), k('[Aspirant! Welcome.]'), k('He ran.'), k("'Tis late, he thought."), k('Hi', 'Sunny'), k('Hi', '')], ['thought', 'system', 'caption', 'caption', 'speech', 'speech'])
+        k = lambda t, who='Narrator': kind({'speaker': who, 'text': t}); self.assertEqual([k("'What?'"), k('[Gate opened.]'), k('He ran.'), k("'Tis late, he thought."), k('Hi', 'Sunny'), k('Hi', '')], ['thought', 'system', 'caption', 'caption', 'speech', 'speech'])
 
     def test_speaker_outside_the_picture_is_named(self):
         item = lambda by: self.lay(talk((by, 'Hello there.')), {'sunny': (.5, .5, .1)})[0]['items'][0]; self.assertEqual(item('cop').get('label'), 'Cop'); self.assertNotIn('label', item('sunny'))

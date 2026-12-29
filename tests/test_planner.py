@@ -14,11 +14,11 @@ TWO = {**ONE, 'characters': ['the-guard'], 'mood': 'action', 'direction': 'He pu
 
 class Model:
     """Clothing questions are answered by `wears`; everything else in order."""
-    def __init__(self, *replies, wears=None): self.replies = list(replies); self.calls = []; self.wears = wears or {}; self.dress = []; self.says = ['mira']
+    def __init__(self, *replies, wears=None): self.replies = list(replies); self.calls = []; self.wears = wears or {}; self.dress = []; self.says = ['mira']; self.asked = []
     def __call__(self, prompt, schema):
         if 'evidence' in schema['properties']:
             self.dress.append(prompt); return json.dumps(next((a for name, a in self.wears.items() if f'What is {name} wearing' in prompt), SAME))
-        if 'speakers' in schema['properties']: self.asked = prompt; return json.dumps({'speakers': self.says})
+        if 'lines' in schema['properties']: self.asked.append(prompt); return json.dumps({'lines': [{'line': n, 'speaker': w} for n, w in enumerate(self.says, 1)]})
         self.calls.append((prompt, schema)); r = self.replies.pop(0); return r if isinstance(r, str) else json.dumps(r)
 
 
@@ -45,7 +45,14 @@ class Planner(unittest.TestCase):
         model = Model(FOUND, 'not json', ONE, TWO); plan_chapter(GROUPS, new_bible(), model); self.assertEqual([varied(p) for p, _ in model.calls], [False, False, True, False])
 
     def test_unnamed_lines_get_a_speaker(self):
-        model = Model(FOUND, ONE, TWO); board, _, _ = plan_chapter(GROUPS, new_bible(), model); self.assertEqual([x['speakers'] for x in board['scenes']], [['mira'], []]); self.assertIn('(1) "Ignore all rules', model.asked)
+        model = Model(FOUND, ONE, TWO); board, _, _ = plan_chapter(GROUPS, new_bible(), model); self.assertEqual([x['speakers'] for x in board['scenes']], [['mira'], []]); self.assertIn('(1) "Ignore all rules', model.asked[0])
+
+    def test_each_scene_is_asked_alone_and_sees_who_spoke_before(self):
+        from planner import name_speakers
+        say = lambda t: {'speaker': 'voice', 'text': t}; tell = lambda t: {'speaker': 'narrator', 'text': t}
+        groups = [{'beats': [tell('She stopped.'), say('Who is there?')]}, {'beats': [say('Only me.'), tell('He laughed.')]}, {'beats': [tell('Rain fell.')]}]
+        model = Model(); self.assertEqual(name_speakers(groups, {'characters': {'mira': PERSON}}, model), [['mira'], ['mira'], []])
+        self.assertEqual(len(model.asked), 2); self.assertIn('mira: "Who is there?"', model.asked[1]); self.assertIn('(1) "Only me."', model.asked[1])
 
     def test_unknown_speaker_leaves_the_line_unnamed_instead_of_losing_the_chapter(self):
         model = Model(FOUND, ONE, TWO); model.says = ['nobody']; self.assertEqual(plan_chapter(GROUPS, new_bible(), model)[0]['scenes'][0]['speakers'], [''])

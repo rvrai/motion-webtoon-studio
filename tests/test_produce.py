@@ -15,7 +15,7 @@ class Model:
     def __call__(self, prompt, schema):
         self.calls += 1; fields = schema['properties']
         if 'locations' in fields: return json.dumps({'characters': [{'name': n, **PERSON} for n in self.people.pop(0)], 'locations': [{'name': 'Hall', 'description': 'stone hall'}]})
-        if 'speakers' in fields: return json.dumps({'speakers': ['other'] * fields['speakers']['minItems']})
+        if 'lines' in fields: return json.dumps({'lines': [{'line': n + 1, 'speaker': 'other'} for n in range(fields['lines']['minItems'])]})
         if 'evidence' in fields: return json.dumps({'evidence': '', 'changed': False, 'label': 'none', 'appearance': 'none', 'clothing': '#777777'})
         return json.dumps({'location': 'hall', 'characters': [], 'camera': 'wide', 'mood': 'calm', 'direction': 'Dust falls.'})
 
