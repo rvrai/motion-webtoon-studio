@@ -1,0 +1,199 @@
+"""Light novel in, vertical-scroll GIF webtoon out. One folder per novel, 10-20 chapters per part.
+
+Library/<Novel>/Webtoon/Part 01 (Chapters 1-10)/Chapter 0001/page-001.gif + index.html
+Everything stays on this computer. Finished chapters are verified and never redrawn.
+"""
+from __future__ import annotations
+import argparse, html, io, json, math, re, sqlite3, sys
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont, features
+from studio import MAX_STORY, Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
+from local_engine import W, H, auto_run, create_identity, lock_identity
+
+RENDERER = 'gif-v1'
+FRAMES, FRAME_MS = 20, 120
+PAPER, INK, NIGHT = '#ffffff', '#141821', '#10141d'
+RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{i}' for d in ('com', 'lpt') for i in range(1, 10))}
+
+
+def part_ranges(total, size):
+    if type(size) is not int or not 10 <= size <= 20: raise ValueError('A part holds 10 to 20 chapters')
+    return [(first, min(first + size - 1, total)) for first in range(1, total + 1, size)]
+
+
+def folder_name(title):
+    name = re.sub(r'\s+', ' ', re.sub(r'[<>:"/\\|?*\x00-\x1f]', ' ', title)).strip(' .')[:80].strip(' .')
+    if not name: raise ValueError('The novel needs a title')
+    return '_' + name if name.split('.')[0].casefold() in RESERVED else name
+
+
+def add_novel(library, story, title=None, part_size=10):
+    story = Path(story)
+    if story.suffix.lower() not in ('.txt', '.md'): raise ValueError('Use a UTF-8 .txt or .md novel')
+    if story.stat().st_size > MAX_STORY: raise ValueError('Story exceeds 32 MiB')
+    text = story.read_text(encoding='utf-8'); part_ranges(len(split_story(text)), part_size)
+    root = Path(library).resolve() / folder_name(title or story.stem)
+    if root.exists(): raise ValueError(f'{root.name} is already in the library')
+    s = Studio(root)
+    try: s.import_story(text); s.setmeta('part_size', part_size); s.setmeta('novel_title', title or story.stem)
+    finally: s.close()
+    return root
+
+
+def open_novel(root):
+    if not (Path(root) / 'checkpoint.sqlite3').is_file(): raise ValueError('No novel in that folder; add it first')
+    return Studio(root)
+
+
+# ---- dialogue -------------------------------------------------------------------------------
+
+def can_shape(): return features.check('raqm')
+
+
+def font(size, bold=False):
+    names = ('segoeuib.ttf', 'arialbd.ttf', 'DejaVuSans-Bold.ttf') if bold else ('segoeui.ttf', 'arial.ttf', 'DejaVuSans.ttf')
+    for name in names:
+        try: return ImageFont.truetype(name, size)
+        except OSError: pass
+    raise ValueError('No readable text font found')
+
+
+def wrap(text, face, width):
+    lines = []
+    for paragraph in text.splitlines() or ['']:
+        line = ''
+        for word in paragraph.split():
+            while face.getlength(word) > width: # an unbroken run longer than the bubble
+                room = width - face.getlength(line + ' ') if line else width
+                cut = next((i for i in range(len(word), 0, -1) if face.getlength(word[:i]) <= room), 0)
+                if cut: line = (line + ' ' + word[:cut]).strip(); word = word[cut:]
+                lines.append(line); line = ''
+            trial = (line + ' ' + word).strip()
+            if face.getlength(trial) <= width: line = trial
+            else: lines.append(line); line = word
+        lines.append(line)
+    return lines
+
+
+def bubble_strip(dialogue):
+    """Dialogue sits in the gutter under its scene, so it never hides a face and never moves."""
+    if any('\u0590' <= c <= '\u0fff' for b in dialogue for c in b['speaker'] + b['text']) and not can_shape():
+        raise ValueError('Hindi and other joined scripts cannot be drawn correctly in GIFs by this Pillow build; chapter held')
+    speech, name, pad, y, boxes = font(30), font(22, True), 24, 22, []
+    for i, b in enumerate(dialogue):
+        narrator = b['speaker'] == 'Narrator'; lines = wrap(b['text'], speech, W - 80 - 2 * pad)
+        width = round(max([speech.getlength(x) for x in lines] + [0 if narrator else name.getlength(b['speaker'])])) + 2 * pad
+        height = 2 * pad + 40 * len(lines) + (0 if narrator else 30)
+        x = (W - width) // 2 if narrator else 40 if i % 2 == 0 else W - 40 - width
+        boxes.append((x, y, width, height, narrator, b['speaker'], lines)); y += height + 20
+    strip = Image.new('RGB', (W, y + 12), NIGHT); d = ImageDraw.Draw(strip)
+    for x, y, width, height, narrator, speaker, lines in boxes:
+        if narrator: d.rectangle((x, y, x + width, y + height), fill='#f5ecd9', outline='#b8925a', width=3)
+        else: d.rounded_rectangle((x, y, x + width, y + height), 30, fill=PAPER, outline=INK, width=3)
+        ty = y + pad - 4
+        if not narrator: d.text((x + pad, ty), speaker, font=name, fill='#8a3b12'); ty += 30
+        for line in lines: d.text((x + pad, ty), line, font=speech, fill=INK); ty += 40
+    return strip
+
+
+# ---- motion ---------------------------------------------------------------------------------
+
+def moved(layer, motion, phase):
+    """Same loops as the HTML reader, sampled so the last frame flows back into the first."""
+    wave = math.sin(2 * math.pi * phase); swell = (1 - math.cos(2 * math.pi * phase)) / 2
+    if motion == 'glow':
+        out = layer.copy(); out.putalpha(layer.getchannel('A').point(lambda a: round(a * (1 - .22 * swell)))); return out
+    if motion == 'drift': k, dx, oy = 1.03, W * .008 * wave, H / 2
+    elif motion == 'breathe': k, dx, oy = 1 + .012 * swell, 0, H
+    else: return layer
+    return layer.transform((W, H), Image.Transform.AFFINE, (1 / k, 0, W / 2 - (W / 2 + dx) / k, 0, 1 / k, oy - oy / k), Image.Resampling.BICUBIC)
+
+
+def page_gif(page, files):
+    layers = []
+    for l in page['layers']:
+        with Image.open(io.BytesIO(files[l['src'].removeprefix('media/')])) as im: im = im.convert('RGBA')
+        k = min(W / im.width, H / im.height); im = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.LANCZOS)
+        canvas = Image.new('RGBA', (W, H)); canvas.paste(im, ((W - im.width) // 2, (H - im.height) // 2)); layers.append((canvas, l['motion']))
+    strip = bubble_strip(page['dialogue']) if page['dialogue'] else Image.new('RGB', (W, 24), NIGHT)
+    frames = []
+    for i in range(FRAMES):
+        art = Image.new('RGBA', (W, H), NIGHT)
+        for layer, motion in layers: art.alpha_composite(moved(layer, motion, i / FRAMES))
+        frame = Image.new('RGB', (W, H + strip.height)); frame.paste(art.convert('RGB'), (0, 0)); frame.paste(strip, (0, H)); frames.append(frame)
+    # One shared palette and no dithering: still pixels stay identical, so nothing flickers.
+    palette = frames[0].quantize(256, Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    frames = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
+    out = io.BytesIO(); frames[0].save(out, 'GIF', save_all=True, append_images=frames[1:], duration=FRAME_MS, loop=0, disposal=1)
+    return out.getvalue(), H + strip.height
+
+
+# ---- publishing -----------------------------------------------------------------------------
+
+def chapter_folder(s, chapter):
+    total = s.db.execute('SELECT count(*) FROM chapters').fetchone()[0]
+    for number, (first, last) in enumerate(part_ranges(total, int(s.meta('part_size', '10'))), 1):
+        if first <= chapter <= last: return s.root / 'Webtoon' / f'Part {number:02} (Chapters {first}-{last})' / f'Chapter {chapter:04}'
+    raise ValueError('Unknown chapter')
+
+
+def is_published(folder, receipt):
+    try:
+        m = json.loads((folder / 'chapter.json').read_text(encoding='utf-8'))
+        return m['receipt'] == receipt and m['renderer'] == RENDERER and all(sha_file(folder / n) == d for n, d in m['files'].items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return False
+
+
+def publish(s):
+    """Write every finished chapter that is missing or damaged. chapter.json goes last and marks it complete."""
+    written = []
+    for row in s.db.execute("SELECT id,receipt FROM chapters WHERE state='done' ORDER BY id").fetchall():
+        folder = chapter_folder(s, row['id'])
+        if is_published(folder, row['receipt']): continue
+        title, pages, files, _ = s._prepare(row['id']); digests = {}; body = []
+        for i, page in enumerate(pages, 1):
+            data, height = page_gif(page, files); name = f'page-{i:03}.gif'; atomic(folder / name, data); digests[name] = sha(data)
+            alt = html.escape(' '.join(f"{b['speaker']}: {b['text']}" for b in page['dialogue']), quote=True)
+            body.append(f'<img src="{name}" width="{W}" height="{height}" loading="lazy" alt="{alt}">')
+        t = html.escape(title); reader = f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title><style>body{{margin:0;background:{NIGHT};color:#eee;font:18px system-ui}}main{{max-width:{W}px;margin:auto}}h1{{padding:1rem}}img{{display:block;width:100%;height:auto}}</style><main><h1>{t}</h1>{"".join(body)}</main></html>'.encode()
+        atomic(folder / 'index.html', reader); digests['index.html'] = sha(reader)
+        atomic(folder / 'chapter.json', canonical({'chapter': row['id'], 'receipt': row['receipt'], 'renderer': RENDERER, 'files': digests}))
+        written.append(row['id'])
+    return written
+
+
+def run(s, allow_battery=False):
+    with s.exclusive_worker():
+        while True:
+            for chapter in publish(s): print('published chapter', chapter, flush=True)
+            state = auto_run(s, once=True, allow_battery=allow_battery)
+            if state != 'done': return state
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--library', default='Library'); sub = p.add_subparsers(dest='cmd', required=True)
+    q = sub.add_parser('add'); q.add_argument('story'); q.add_argument('--title'); q.add_argument('--part-size', type=int, default=10)
+    q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec')
+    q = sub.add_parser('approve-characters'); q.add_argument('novel'); q.add_argument('--reviewed', action='store_true')
+    q = sub.add_parser('run'); q.add_argument('novel'); q.add_argument('--allow-battery', action='store_true')
+    q = sub.add_parser('status'); q.add_argument('novel'); a = p.parse_args(argv); s = None
+    try:
+        if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size)); return 0
+        s = open_novel(Path(a.library) / folder_name(a.novel))
+        if a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8'))); print('Review the sheets in', s.root / 'assets' / 'identity')
+        elif a.cmd == 'approve-characters':
+            if not a.reviewed: raise ValueError('Look at the character sheets first, then add --reviewed')
+            lock_identity(s); print('Characters approved')
+        elif a.cmd == 'run':
+            state = run(s, a.allow_battery); print(state)
+            for b in s.status()['blocked']: print(f"Chapter {b['id']} is held: {b['reason']}")
+            return 0 if state == 'idle' else 1
+        else: print(json.dumps(s.status(), indent=2, ensure_ascii=False))
+    except (OSError, ValueError, KeyError, sqlite3.Error) as e: print('Error:', e, file=sys.stderr); return 2
+    finally:
+        if s: s.close()
+    return 0
+
+
+if __name__ == '__main__': utf8_console(); raise SystemExit(main())
