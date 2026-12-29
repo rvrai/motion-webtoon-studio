@@ -72,6 +72,20 @@ def motion_overlay(region,seed):
     im=im.filter(ImageFilter.GaussianBlur(1.4));canvas=Image.new('RGBA',(W,H));canvas.alpha_composite(im,(x,y))
     return png_bytes(canvas)
 
+def relight(im,light,limit):
+    """Lift a picture that is somewhat too dark for its location. Too bright means day replaced night, which
+    darkening would only disguise, so that and anything far off is held."""
+    now=brightness(im)
+    if abs(now-light)<=limit:return im
+    if now>light or light-now>limit*2:raise ValueError(f'Panel light does not match its location after a redraw ({now:.0f} against {light:.0f}); held for review')
+    low,high=.2,5.0;goal=light-limit*.6
+    for _ in range(24):
+        gamma=(low+high)/2;out=im.convert('RGB').point([round(255*(v/255)**gamma) for v in range(256)]*3)
+        if brightness(out)>goal:low=gamma
+        else:high=gamma
+    if abs(brightness(out)-light)>limit:raise ValueError('Panel light could not be matched to its location; held for review')
+    return out
+
 def render_request(req,project,scene_manifest,scene_digest,generator):
     root=Path(project).resolve();identity=json.loads((root/'assets'/'identity.json').read_text(encoding='utf-8'));identity_sha=sha(canonical(identity))
     if req.get('schema')!='motion-webtoon-image-v1' or req.get('width')!=W or req.get('height')!=H or not isinstance(req.get('scene'),str) or req.get('camera') not in CAMERAS or req.get('identity_digest')!=identity_sha:raise ValueError('Invalid request or changed identity')
@@ -100,11 +114,13 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     if type(take)!=int or not 0<=take<=99:raise ValueError('Take must be 0-99')
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]+([take] if take else [])))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
+    limit=MAX_LIGHT_SHIFT+(5 if req.get('mood')=='tense' else 0);tries=[] # tense art is meant to run darker
     for attempt in range(2):
         actual=generator(prompt,refs,(seed+attempt*1000003)%2**32)
         if not isinstance(actual,Image.Image) or actual.width<256 or actual.height<256 or actual.width>2048 or actual.height>2048:raise ValueError('Actual generated image missing or invalid')
-        if req['camera']=='close' or abs(brightness(actual)-light)<=MAX_LIGHT_SHIFT+(5 if req.get('mood')=='tense' else 0):break # tense art is meant to run darker
-    else:raise ValueError('Panel light does not match its location after a redraw; held for review')
+        if req['camera']=='close' or abs(brightness(actual)-light)<=limit:break
+        tries.append(actual)
+    else:actual=relight(min(tries,key=lambda im:abs(brightness(im)-light)),light,limit)
     # Preserve original generated aspect rather than stretching faces. Model is asked to render 512x640.
     if abs(actual.width/actual.height-W/H)>.03:raise ValueError('Generated aspect mismatch; hold, no distortive resize')
     actual=actual.convert('RGB').resize((W,H),Image.Resampling.LANCZOS);data=png_bytes(actual)
@@ -164,7 +180,7 @@ def main():
                 if not 1<=n<=512*1024:raise ValueError('Request exceeds cap')
                 self.connection.settimeout(30);req=json.loads(self.rfile.read(n));body=canonical(render_request(req,args.project,scene,args.scene_sha256,generator));code=200
                 if len(body)>12*1024*1024:raise ValueError('Response exceeds cap')
-            except (OSError,ValueError,TypeError,RuntimeError,KeyError,AttributeError):body=canonical({'error':'Reference-conditioned image held; no fallback. Check installed model and local runtime.'});code=422
+            except (OSError,ValueError,TypeError,RuntimeError,KeyError,AttributeError) as e:body=canonical({'error':f'Image held; no fallback. {type(e).__name__}: {str(e)[:200]}'});code=422
             self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     server=HTTPServer(('127.0.0.1',args.port),Handler)
     try:server.serve_forever()

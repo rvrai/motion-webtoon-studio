@@ -68,7 +68,10 @@ def request_local_json(url,payload,timeout=30,max_response=512*1024):
     try:
         h.request('POST',p.path,body=body,headers={'Content-Type':'application/json','Accept':'application/json','Connection':'close'})
         response=h.getresponse()
-        if response.status!=200:raise ValueError(f'Local worker HTTP {response.status}; redirects never followed')
+        if response.status!=200:
+            try:why=' '.join(str(json.loads(response.read(4096)).get('error','')).split())[:250]
+            except (ValueError,AttributeError):why=''
+            raise ValueError(f'Local worker HTTP {response.status}; redirects never followed'+(f': {why}' if why else ''))
         if not response.getheader('Content-Type','').lower().startswith('application/json'):raise ValueError('Local worker must return JSON')
         data=response.read(max_response+1)
         if len(data)>max_response:raise ValueError('Local worker response exceeds bounded limit')
