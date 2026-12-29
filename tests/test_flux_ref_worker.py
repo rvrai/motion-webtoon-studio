@@ -29,7 +29,7 @@ class FluxReferenceContract(unittest.TestCase):
   with self.assertRaises(RuntimeError):render_request(self.request,self.root,self.scenes,self.scene_digest,unsupported)
  def prompt_for(self,**extra):
   seen=[]
-  def fake(prompt,refs,seed):seen.append(prompt);return Image.new('RGB',(512,640))
+  def fake(prompt,refs,seed):seen.append(prompt);return Image.new('RGB',(512,640),'#336688')
   render_request({**self.request,**extra},self.root,self.scenes,self.scene_digest,fake);return seen[0]
  def test_spoken_words_never_reach_the_image_model(self):
   prompt=self.prompt_for(beat='Tavi, come look!',speaker='mira',context='Mira lifted the lantern and said, "Quiet now."')
@@ -62,10 +62,25 @@ class FluxReferenceContract(unittest.TestCase):
   self.assertEqual(reference_view({'beat':'I walked away!','speaker':'mira','camera':'wide'}),'front')
  def test_travel_prompt_leads_with_the_action(self):
   prompt=self.prompt_for(beat='Mira walked across the bridge.');self.assertTrue(prompt.startswith('Mira walked across the bridge.'),prompt[:80]);self.assertIn('seen from behind',prompt)
+ def draw(self,shades,**extra):
+  seeds=[]
+  def fake(prompt,refs,seed):seeds.append(seed);return Image.new('RGB',(512,640),(shades[len(seeds)-1],)*3)
+  return render_request({**self.request,**extra},self.root,self.scenes,self.scene_digest,fake),seeds
+ def test_washed_out_night_is_redrawn_with_a_new_seed(self):
+  # The scene plate (#224466) has brightness 62; a real failed panel measured 140 against 81.
+  r,seeds=self.draw([140,60]);self.assertEqual(len(set(seeds)),2)
+  import io
+  with Image.open(io.BytesIO(base64.b64decode(r['layers'][0]['png_base64']))) as im:self.assertEqual(im.getpixel((9,9)),(60,60,60))
+ def test_light_that_never_matches_is_held(self):
+  with self.assertRaisesRegex(ValueError,'light'):self.draw([140,150])
+ def test_matching_light_is_drawn_once_and_close_faces_are_exempt(self):
+  self.assertEqual(len(self.draw([80])[1]),1);self.assertEqual(len(self.draw([140],camera='close')[1]),1)
+ def test_dark_location_is_described_as_dark(self):
+  self.assertIn('dark, low-key',self.prompt_for())
  def test_close_shot_adds_a_face_reference(self):
   seen={}
   def fake(camera):
-   def generate(prompt,refs,seed):seen[camera]=refs[0];return Image.new('RGB',(512,640))
+   def generate(prompt,refs,seed):seen[camera]=refs[0];return Image.new('RGB',(512,640),'#336688')
    return generate
   for camera in ('wide','close'):render_request({**self.request,'camera':camera},self.root,self.scenes,self.scene_digest,fake(camera))
   skin=lambda im:{c:n for n,c in im.getcolors(768*768)}.get((0xAA,0x88,0x77),0)

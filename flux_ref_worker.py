@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse,base64,hashlib,json,os,re,random,shutil
 from pathlib import Path
 from http.server import HTTPServer,BaseHTTPRequestHandler
-from PIL import Image,ImageDraw,ImageFilter
+from PIL import Image,ImageDraw,ImageFilter,ImageStat
 from studio import canonical,sha,sha_file,memory_available_gb
 from local_engine import W,H,SCENES,CAMERAS,png_bytes
 from flux_upstream import MODEL_ID,REVISION,EXPECTED
@@ -32,6 +32,9 @@ def reference_sheet(images):
 def face_crop(front):
     """Head and shoulders of a full-body front view; keeps skin tone and features stable in close shots."""
     side=round(front.height*.3);x=max(0,(front.width-side)//2);return front.crop((x,0,min(front.width,x+side),side))
+
+MAX_LIGHT_SHIFT=40 # measured: good panels stay within 19 of their location, washed-out ones miss by 51-59
+def brightness(im):return ImageStat.Stat(im.convert('L')).mean[0]
 
 def undrawn(text):
     """Drop quoted words: the model draws any speech it is shown as garbled lettering."""
@@ -84,17 +87,21 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
         if req['camera']=='close':cells.append(face_crop(images[0]))
         receipt.append({'character_id':cid,'version':character['version'],'views':[character[v]['sha256'] for v in ('front','side','back')]})
         people.append(character['name']+(f' ({character["appearance"]})' if character.get('appearance') else ''))
-    cells.append(checked_image(root,scene));refs=[reference_sheet(cells)]
+    plate=checked_image(root,scene);light=brightness(plate);cells.append(plate);refs=[reference_sheet(cells)]
+    tone='The whole scene is dark, low-key night-like light with a dark sky and deep shadows. ' if light<95 else 'The scene is brightly lit. ' if light>150 else ''
     receipt.append({'scene':req['scene'],'version':scene['version'],'sha256':scene['sha256']})
     shot={'wide':'Wide shot, full bodies in the environment','medium':'Medium shot from the waist up','close':'Close-up portrait of the face'}[req['camera']]
     cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'Nobody is present.'
     travel={'front':'','side':undrawn(req['beat'])+' They are mid-stride, seen from the side, legs apart in motion. ','back':undrawn(req['beat'])+' They are mid-stride, seen from behind, moving away into the scene. '}[view]
     if len(people)==1:travel=travel.replace('They are','The person is')
-    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
+    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
-    actual=generator(prompt,refs,seed)
-    if not isinstance(actual,Image.Image) or actual.width<256 or actual.height<256 or actual.width>2048 or actual.height>2048:raise ValueError('Actual generated image missing or invalid')
+    for attempt in range(2):
+        actual=generator(prompt,refs,(seed+attempt*1000003)%2**32)
+        if not isinstance(actual,Image.Image) or actual.width<256 or actual.height<256 or actual.width>2048 or actual.height>2048:raise ValueError('Actual generated image missing or invalid')
+        if req['camera']=='close' or abs(brightness(actual)-light)<=MAX_LIGHT_SHIFT:break
+    else:raise ValueError('Panel light does not match its location after a redraw; held for review')
     # Preserve original generated aspect rather than stretching faces. Model is asked to render 512x640.
     if abs(actual.width/actual.height-W/H)>.03:raise ValueError('Generated aspect mismatch; hold, no distortive resize')
     actual=actual.convert('RGB').resize((W,H),Image.Resampling.LANCZOS);data=png_bytes(actual)
