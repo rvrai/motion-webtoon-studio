@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont, features
 from studio import MAX_STORY, Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
 from local_engine import W, H, auto_run, create_identity, lock_identity
 
-RENDERER = 'gif-v1'
+RENDERER = 'gif-v2'
 FRAMES, FRAME_MS = 20, 120
 PAPER, INK, NIGHT = '#ffffff', '#141821', '#10141d'
 RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{i}' for d in ('com', 'lpt') for i in range(1, 10))}
@@ -104,6 +104,7 @@ def moved(layer, motion, phase):
     if motion == 'glow':
         out = layer.copy(); out.putalpha(layer.getchannel('A').point(lambda a: round(a * (1 - .22 * swell)))); return out
     if motion == 'drift': k, dx, oy = 1.03, W * .008 * wave, H / 2
+    elif motion == 'push': k, dx, oy = 1 + .035 * swell, 0, H * .4 # slow camera move on a painted panel
     elif motion == 'breathe': k, dx, oy = 1 + .012 * swell, 0, H
     else: return layer
     return layer.transform((W, H), Image.Transform.AFFINE, (1 / k, 0, W / 2 - (W / 2 + dx) / k, 0, 1 / k, oy - oy / k), Image.Resampling.BICUBIC)
@@ -114,7 +115,7 @@ def page_gif(page, files):
     for l in page['layers']:
         with Image.open(io.BytesIO(files[l['src'].removeprefix('media/')])) as im: im = im.convert('RGBA')
         k = min(W / im.width, H / im.height); im = im.resize((round(im.width * k), round(im.height * k)), Image.Resampling.LANCZOS)
-        canvas = Image.new('RGBA', (W, H)); canvas.paste(im, ((W - im.width) // 2, (H - im.height) // 2)); layers.append((canvas, l['motion']))
+        canvas = Image.new('RGBA', (W, H)); canvas.paste(im, ((W - im.width) // 2, (H - im.height) // 2)); layers.append((canvas, 'push' if l['motion'] == 'none' and canvas.getchannel('A').getextrema()[0] == 255 else l['motion']))
     strip = bubble_strip(page['dialogue']) if page['dialogue'] else Image.new('RGB', (W, 24), NIGHT)
     frames = []
     for i in range(FRAMES):
@@ -162,6 +163,13 @@ def publish(s):
     return written
 
 
+def approve_chapter(s, chapter):
+    """A person has looked at the drawn panels and accepts them."""
+    row = s.db.execute('SELECT state,candidate_digest FROM chapters WHERE id=?', (chapter,)).fetchone()
+    if not row or row['state'] != 'blocked' or not row['candidate_digest']: raise ValueError(f'Chapter {chapter} has no drawn panels waiting for review')
+    s.approve_plan(chapter)
+
+
 def run(s, allow_battery=False):
     with s.exclusive_worker():
         while True:
@@ -174,17 +182,21 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--library', default='Library'); sub = p.add_subparsers(dest='cmd', required=True)
     q = sub.add_parser('add'); q.add_argument('story'); q.add_argument('--title'); q.add_argument('--part-size', type=int, default=10)
-    q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec')
+    q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec'); q.add_argument('--art', help='folder with <id>-front.png, <id>-side.png and <id>-back.png')
+    q = sub.add_parser('approve-chapter'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('approve-characters'); q.add_argument('novel'); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('run'); q.add_argument('novel'); q.add_argument('--allow-battery', action='store_true')
     q = sub.add_parser('status'); q.add_argument('novel'); a = p.parse_args(argv); s = None
     try:
         if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size)); return 0
         s = open_novel(Path(a.library) / folder_name(a.novel))
-        if a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8'))); print('Review the sheets in', s.root / 'assets' / 'identity')
+        if a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8')), a.art); print('Review the sheets in', s.root / 'assets' / 'identity')
         elif a.cmd == 'approve-characters':
             if not a.reviewed: raise ValueError('Look at the character sheets first, then add --reviewed')
             lock_identity(s); print('Characters approved')
+        elif a.cmd == 'approve-chapter':
+            if not a.reviewed: raise ValueError('Look at the drawn panels first, then add --reviewed')
+            approve_chapter(s, a.chapter); print('Approved chapter', a.chapter)
         elif a.cmd == 'run':
             state = run(s, a.allow_battery); print(state)
             for b in s.status()['blocked']: print(f"Chapter {b['id']} is held: {b['reason']}")

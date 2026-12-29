@@ -33,6 +33,16 @@ def face_crop(front):
     """Head and shoulders of a full-body front view; keeps skin tone and features stable in close shots."""
     side=round(front.height*.3);x=max(0,(front.width-side)//2);return front.crop((x,0,min(front.width,x+side),side))
 
+def undrawn(text):
+    """Drop quoted words: the model draws any speech it is shown as garbled lettering."""
+    return re.sub(r'\s+',' ',re.sub(r'"[^"]*"|“[^”]*”','',text)).strip()
+
+def moment(req,characters):
+    context=undrawn(req.get('context',''));speaker=req.get('speaker','narrator')
+    if speaker not in characters:return f'Show this moment: {undrawn(req["beat"]) or context}'
+    text=req['beat'];mood='urgently, with an intense expression' if '!' in text else 'with a questioning expression' if '?' in text else 'calmly'
+    return f'{characters[speaker]["name"]} is speaking {mood}, mouth slightly open.'+(f' This happens just after: {context}' if context else '')
+
 def motion_overlay(region,seed):
     if not isinstance(region,dict) or set(region)!={'x','y','width','height','kind'} or any(type(region[k])!=int for k in ('x','y','width','height')):raise ValueError('Reviewed scene motion region required')
     x,y,w,h=(region[k] for k in ('x','y','width','height'))
@@ -51,7 +61,7 @@ def motion_overlay(region,seed):
 def render_request(req,project,scene_manifest,scene_digest,generator):
     root=Path(project).resolve();identity=json.loads((root/'assets'/'identity.json').read_text(encoding='utf-8'));identity_sha=sha(canonical(identity))
     if req.get('schema')!='motion-webtoon-image-v1' or req.get('width')!=W or req.get('height')!=H or req.get('scene') not in SCENES or req.get('camera') not in CAMERAS or req.get('identity_digest')!=identity_sha:raise ValueError('Invalid request or changed identity')
-    if not isinstance(req.get('beat'),str) or not 1<=len(req['beat'])<=500:raise ValueError('Bounded source beat required')
+    if not isinstance(req.get('beat'),str) or not 1<=len(req['beat'])<=500 or not isinstance(req.get('context',''),str) or len(req.get('context',''))>500 or not isinstance(req.get('speaker','narrator'),str):raise ValueError('Bounded source beat required')
     characters=identity['characters'];subjects=req.get('subjects')
     if not isinstance(subjects,dict) or len(subjects)>2 or any(k not in characters or v!=characters[k] for k,v in subjects.items()):raise ValueError('Unapproved reference subject')
     if sha(canonical(scene_manifest))!=scene_digest:raise ValueError('Scene manifest changed')
@@ -67,8 +77,8 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     cells.append(checked_image(root,scene));refs=[reference_sheet(cells)]
     receipt.append({'scene':req['scene'],'version':scene['version'],'sha256':scene['sha256']})
     shot={'wide':'Wide shot, full bodies in the environment','medium':'Medium shot from the waist up','close':'Close-up portrait of the face'}[req['camera']]
-    cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'No people.'
-    prompt=f'Single full-color webtoon panel filling the whole frame, clean line art, cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture and time of day. Show this moment with natural poses and fitting expressions: {req["beat"]} No text, no speech bubbles, no split screen, no reference sheet, no extra people.'
+    cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'Nobody is present.'
+    prompt=f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture and time of day. {moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     actual=generator(prompt,refs,seed)

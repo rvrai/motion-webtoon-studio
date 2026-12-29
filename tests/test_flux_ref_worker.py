@@ -27,6 +27,30 @@ class FluxReferenceContract(unittest.TestCase):
   self.assertEqual(layer['sha256'],sha(base64.b64decode(layer['png_base64'])));self.assertTrue(r['provenance']['visual_qa_required'])
   def unsupported(*args):raise RuntimeError('reference input unsupported')
   with self.assertRaises(RuntimeError):render_request(self.request,self.root,self.scenes,self.scene_digest,unsupported)
+ def prompt_for(self,**extra):
+  seen=[]
+  def fake(prompt,refs,seed):seen.append(prompt);return Image.new('RGB',(512,640))
+  render_request({**self.request,**extra},self.root,self.scenes,self.scene_digest,fake);return seen[0]
+ def test_spoken_words_never_reach_the_image_model(self):
+  prompt=self.prompt_for(beat='Tavi, come look!',speaker='mira',context='Mira lifted the lantern and said, "Quiet now."')
+  for words in ('come look','Quiet now'):self.assertNotIn(words,prompt)
+  self.assertIn('Mira is speaking',prompt);self.assertIn('Mira lifted the lantern',prompt)
+ def test_quoted_words_inside_narration_are_not_drawn(self):
+  prompt=self.prompt_for(beat='The sign read “Closed” and Mira left.');self.assertNotIn('Closed',prompt);self.assertIn('Mira left',prompt)
+ def test_prompt_asks_for_one_full_color_picture(self):
+  prompt=self.prompt_for().casefold()
+  for trigger in ('panel','line art','webtoon','comic'):self.assertNotIn(trigger,prompt)
+  self.assertIn('full-color',prompt)
+ def test_engine_sends_speaker_and_scene_context(self):
+  import local_engine
+  sent=[];real=local_engine.request_local_json
+  def capture(url,req,**k):sent.append(req);raise ValueError('stop')
+  local_engine.request_local_json=capture
+  try:
+   for beat in ({'speaker':'mira','text':'Hello!'},{'speaker':'narrator','text':'Mira ran.'}):
+    with self.assertRaises(ValueError):provider_panel(self.s,'http://127.0.0.1:9/x',beat,{'scene':'garden','camera':'wide'},self.chars,None,context='Mira ran.')
+  finally:local_engine.request_local_json=real
+  self.assertEqual([(r['speaker'],r['context']) for r in sent],[('mira','Mira ran.'),('narrator','Mira ran.')])
  def test_close_shot_adds_a_face_reference(self):
   seen={}
   def fake(camera):

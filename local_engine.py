@@ -247,11 +247,11 @@ def panel_layer(s,scene,beat,panel,characters,source_hash,prior_subject):
         prop=Image.new('RGBA',(W,H));d=Draw.Draw(prop);d.ellipse((535,530,650,645),fill=(255,212,117,92));d.rounded_rectangle((565,555,620,627),8,fill=(250,191,80),outline=(57,48,67),width=5);d.arc((572,532,614,562),180,360,fill=(57,48,67),width=5);save(prop,'prop',type='accessory',layer={'motion':'glow','alt':'Glowing lantern'})
     return layers,(chosen[-1] if chosen else prior_subject)
 
-def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None):
+def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None,context=''):
     Image,_,_,_=pillow();body=beat['text'];subjects=[beat['speaker']] if beat['speaker']!='narrator' else [k for k,c in characters.items() if mentions(body,c['name'])]
     if not subjects and prior:subjects=[prior]
     subjects=subjects[:2]
-    req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
+    req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'speaker':beat['speaker'],'context':context,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
     res=request_local_json(url,req,timeout=timeout,max_response=12*1024*1024)
     if res.get('schema')!='motion-webtoon-image-v1' or res.get('identity_digest')!=s.meta('identity_digest') or not isinstance(res.get('layers'),list) or not 1<=len(res['layers'])<=6:raise ValueError('Invalid provider image response/provenance')
     layers=[];seen_subjects=[];backgrounds=0;composites=0
@@ -367,13 +367,14 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
         if calibration is not None:
             from learn_layout import apply_feedback
             panels,changes=apply_feedback(calibration,beats,panels)
-        assets={};pages=[];prior=None
+        assets={};pages=[];prior=None;context=''
         for panel,beat in zip(panels,beats):
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause before design publication')
-            pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
+            pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context=context) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause after panel inference; candidate not published')
+            if beat['speaker']=='narrator':context=beat['text']
             for layer,ref in pairs:assets[layer['asset_id']]=ref
             pages.append({'continuity':{'timeline':f'chapter-{chapter}-beat-{panel["beat"]}','clothing':'outfit-v1','accessories':'accessory-v1','scenery':panel['scene']+'-v1','lighting':'scene-light-v1'},'layers':[l for l,r in pairs],'dialogue':[beat]})
         registry={'characters':characters,'assets':assets,'identity_digest':s.meta('identity_digest'),'render_engine':engine}

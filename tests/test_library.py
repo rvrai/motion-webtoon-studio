@@ -1,5 +1,5 @@
 """One folder per novel, parts of 10-20 chapters, every page a looping GIF with readable dialogue."""
-import json, tempfile, unittest
+import io, json, random, tempfile, unittest
 from pathlib import Path
 from PIL import Image, ImageChops
 import library
@@ -32,6 +32,21 @@ class Bubbles(unittest.TestCase):
     def test_script_that_cannot_be_shaped_is_held_not_garbled(self):
         if library.can_shape(): self.skipTest('this Pillow build shapes complex scripts')
         with self.assertRaisesRegex(ValueError, 'Hindi'): bubble_strip([{'speaker': 'मीरा', 'text': 'भागो'}])
+
+
+class PaintedScene(unittest.TestCase):
+    def setUp(self):
+        rng = random.Random(1); art = Image.new('RGB', (90, 112)); art.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(90 * 112)])
+        out = io.BytesIO(); art.resize((720, 900)).save(out, 'PNG'); self.files = {'a.png': out.getvalue()}
+        self.page = {'layers': [{'src': 'media/a.png', 'motion': 'none', 'alt': ''}], 'dialogue': []}
+
+    def test_full_painting_gets_a_looping_camera_move_that_never_shows_an_edge(self):
+        with Image.open(io.BytesIO(library.page_gif(self.page, self.files)[0])) as gif:
+            frames = []
+            for i in range(gif.n_frames): gif.seek(i); frames.append(gif.convert('RGB').copy())
+        self.assertIsNotNone(ImageChops.difference(frames[0], frames[len(frames) // 2]).getbbox())
+        for corner in ((0, 0), (719, 0), (0, 899), (719, 899)):
+            for f in frames: self.assertGreater(sum(abs(a - b) for a, b in zip(f.getpixel(corner), (0x10, 0x14, 0x1d))), 0)
 
 
 class Library(unittest.TestCase):
@@ -75,6 +90,17 @@ class Library(unittest.TestCase):
         self.assertEqual(publish(s), [])
         page = next((s.root / 'Webtoon').rglob('Chapter 0002')) / 'page-001.gif'; good = page.read_bytes(); page.write_bytes(good[:100])
         self.assertEqual(publish(s), [2]); self.assertEqual(page.read_bytes(), good)
+
+    def test_chapter_waiting_for_review_is_published_only_after_approval(self):
+        s = self.novel('Moon')
+        with self.assertRaisesRegex(ValueError, 'waiting'): library.approve_chapter(s, 1)
+        import local_engine; real = local_engine.Studio.approve_plan
+        def held(*a, **k): raise ValueError('review needed')
+        local_engine.Studio.approve_plan = held
+        try: self.assertEqual(auto_run(s, once=True, min_ram_gb=0, allow_battery=True), 'blocked')
+        finally: local_engine.Studio.approve_plan = real
+        self.assertEqual(publish(s), []); library.approve_chapter(s, 1)
+        self.assertEqual(auto_run(s, once=True, min_ram_gb=0, allow_battery=True), 'done'); self.assertEqual(publish(s), [1])
 
     def test_part_size_is_validated_and_fixed_for_the_novel(self):
         with self.assertRaises(ValueError): self.novel('Bad', part_size=30)
