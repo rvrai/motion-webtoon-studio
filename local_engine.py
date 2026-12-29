@@ -10,6 +10,7 @@ from studio import MAX_PAGES, utf8_console, Studio, atomic, canonical, sha, requ
 
 W,H=720,900
 HEX=re.compile(r'#[0-9a-fA-F]{6}')
+MAX_CAST=1000
 CID=re.compile(r'[a-z][a-z0-9_-]{0,29}')
 SCENES=('garden','bridge','forest','room','market','night')
 CAMERAS=('wide','medium','close')
@@ -64,7 +65,7 @@ def character_sprite(spec,view='front'):
     return im
 
 def validate_identity_spec(spec):
-    if not isinstance(spec,dict) or not isinstance(spec.get('characters'),dict) or not 1<=len(spec['characters'])<=12:raise ValueError('Provide 1–12 explicitly defined characters')
+    if not isinstance(spec,dict) or not isinstance(spec.get('characters'),dict) or not 1<=len(spec['characters'])<=MAX_CAST:raise ValueError(f'Provide 1–{MAX_CAST} explicitly defined characters')
     for cid,c in spec['characters'].items():
         if not isinstance(cid,str) or not CID.fullmatch(cid) or not isinstance(c,dict) or not isinstance(c.get('name'),str) or not 1<=len(c['name'])<=50:raise ValueError('Invalid stable character ID/name')
         for k in ('hair','skin','clothing','accessory'):rgb(c.get(k))
@@ -87,13 +88,31 @@ def supplied_views(spec,folder):
 def create_identity(s,spec,art_folder=None):
     validate_identity_spec(spec);art=supplied_views(spec,art_folder) if art_folder else None
     if s.meta('identity_digest'):raise ValueError('Identity already locked; use a fresh project for identity revision')
-    root=s.root;out={'characters':{}}
+    out={'characters':identity_entries(s,spec,art)};atomic(s.root/'assets'/'identity.json',canonical(out));return out
+
+def identity_entries(s,spec,art):
+    root=s.root;out={}
     for cid,c in spec['characters'].items():
         views={}
         for view in ('front','side','back'):
             data=art[cid,view] if art else png_bytes(character_sprite(c,view));name=f'assets/identity/{cid}-{view}.png';atomic(root/name,data);views[view]={'file':name,'sha256':sha(data)}
-        out['characters'][cid]={**c,'version':'v1','identity':{'style':'supplied-art' if art else 'original-procedural-ink','geometry':'supplied' if art else 'locked 480x700 v1'},**views}
-    atomic(root/'assets'/'identity.json',canonical(out));return out
+        out[cid]={**c,'version':'v1','identity':{'style':'supplied-art' if art else 'original-procedural-ink','geometry':'supplied' if art else 'locked 480x700 v1'},**views}
+    return out
+
+def extend_identity(s,spec,art_folder):
+    """Add new characters to a locked cast. Existing designs are carried over byte for byte."""
+    path=s.root/'assets'/'identity.json';previous=s.root/'assets'/'identity-previous.json';digest=s.meta('identity_digest')
+    if digest and previous.exists():
+        # An earlier addition stopped before its lock was recorded: go back to the approved cast.
+        old=previous.read_bytes()
+        if sha(old)==digest:atomic(path,old)
+        previous.unlink()
+    data=identity(s);validate_identity_spec(spec)
+    clash=set(spec['characters'])&set(data['characters'])
+    if clash:raise ValueError('Already approved and cannot be redesigned: '+', '.join(sorted(clash)))
+    validate_identity_spec({'characters':{**data['characters'],**spec['characters']}})
+    art=supplied_views(spec,art_folder);out={'characters':{**data['characters'],**identity_entries(s,spec,art)}}
+    atomic(previous,canonical(data));atomic(path,canonical(out));s.setmeta('identity_digest',sha(canonical(out)));previous.unlink();return out
 
 def identity(s,locked=True):
     data=json.loads((s.root/'assets'/'identity.json').read_text(encoding='utf-8'));validate_identity_spec(data)
