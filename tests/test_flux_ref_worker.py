@@ -50,7 +50,7 @@ class FluxReferenceContract(unittest.TestCase):
    for beat in ({'speaker':'mira','text':'Hello!'},{'speaker':'narrator','text':'Mira ran.'}):
     with self.assertRaises(ValueError):provider_panel(self.s,'http://127.0.0.1:9/x',beat,{'scene':'garden','camera':'wide'},self.chars,None,context='Mira ran.')
   finally:local_engine.request_local_json=real
-  self.assertEqual([(r['speaker'],r['context']) for r in sent],[('mira','Mira ran.'),('narrator','Mira ran.')])
+  self.assertEqual([(r['speaker'],r['context']) for r in sent],[('mira','Mira ran.'),('narrator','Mira ran.')]);self.assertEqual(sent[0]['mood'],'calm')
  def test_travel_uses_the_view_that_matches_the_movement(self):
   from flux_ref_worker import reference_view
   narration=lambda beat,camera='wide':reference_view({'beat':beat,'speaker':'narrator','camera':camera})
@@ -77,6 +77,10 @@ class FluxReferenceContract(unittest.TestCase):
   self.assertEqual(len(self.draw([80])[1]),1);self.assertEqual(len(self.draw([140],camera='close')[1]),1)
  def test_dark_location_is_described_as_dark(self):
   self.assertIn('dark, low-key',self.prompt_for())
+ def test_mood_changes_the_look_and_unknown_moods_are_refused(self):
+  from mood import style_for
+  self.assertIn(style_for('action'),self.prompt_for(mood='action'));self.assertIn(style_for('calm'),self.prompt_for())
+  with self.assertRaises(ValueError):self.prompt_for(mood='anything else')
  def test_close_shot_adds_a_face_reference(self):
   seen={}
   def fake(camera):

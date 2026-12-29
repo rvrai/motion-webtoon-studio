@@ -9,6 +9,7 @@ from http.server import HTTPServer,BaseHTTPRequestHandler
 from PIL import Image,ImageDraw,ImageFilter,ImageStat
 from studio import canonical,sha,sha_file,memory_available_gb
 from local_engine import W,H,SCENES,CAMERAS,png_bytes
+from mood import style_for
 from flux_upstream import MODEL_ID,REVISION,EXPECTED
 HEX=re.compile(r'^[0-9a-f]{64}$')
 
@@ -80,7 +81,7 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     if sha(canonical(scene_manifest))!=scene_digest:raise ValueError('Scene manifest changed')
     scene=scene_manifest.get('scenes',{}).get(req['scene'])
     if not isinstance(scene,dict) or not isinstance(scene.get('version'),str) or not scene['version']:raise ValueError('Missing reviewed scene reference')
-    cells=[];receipt=[];people=[];view=reference_view(req)
+    look=style_for(req.get('mood','calm'));cells=[];receipt=[];people=[];view=reference_view(req)
     for cid,character in subjects.items():
         images=[checked_image(root,character[v]) for v in ('front','side','back')]
         cells.append(images[('front','side','back').index(view)])
@@ -94,7 +95,7 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'Nobody is present.'
     travel={'front':'','side':undrawn(req['beat'])+' They are mid-stride, seen from the side, legs apart in motion. ','back':undrawn(req['beat'])+' They are mid-stride, seen from behind, moving away into the scene. '}[view]
     if len(people)==1:travel=travel.replace('They are','The person is')
-    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
+    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {look} {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {tone}{"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     for attempt in range(2):
