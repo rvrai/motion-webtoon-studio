@@ -451,7 +451,7 @@ def main(argv=None):
                 if sha(canonical(scene_manifest))!=a.scene_sha256:raise ValueError('Reviewed scene manifest digest mismatch')
             elif a.scene_sha256:raise ValueError('Scene manifest file required with digest')
             independent_endpoint(a.image_worker_url,a.text_worker_url,a.qa_worker_url,a.qa_worker_id)
-            print(auto_run(s,worker_url=a.text_worker_url,once=a.once,min_disk_gb=a.min_disk_gb,min_ram_gb=a.min_ram_gb,allow_battery=a.allow_battery,calibration=calibration,image_worker_url=a.image_worker_url,wait_resources=a.wait_resources,qa_worker_url=a.qa_worker_url,image_timeout=a.image_timeout_seconds,qa_worker_id=a.qa_worker_id,scene_manifest=scene_manifest,scene_digest=a.scene_sha256))
+            with s.exclusive_worker():print(auto_run(s,worker_url=a.text_worker_url,once=a.once,min_disk_gb=a.min_disk_gb,min_ram_gb=a.min_ram_gb,allow_battery=a.allow_battery,calibration=calibration,image_worker_url=a.image_worker_url,wait_resources=a.wait_resources,qa_worker_url=a.qa_worker_url,image_timeout=a.image_timeout_seconds,qa_worker_id=a.qa_worker_id,scene_manifest=scene_manifest,scene_digest=a.scene_sha256))
     except (OSError,ValueError,KeyError,TypeError) as e:print('Held:',e,file=sys.stderr);return 2
     except KeyboardInterrupt:return 130
     finally:s.close()

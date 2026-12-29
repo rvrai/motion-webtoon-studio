@@ -1,6 +1,6 @@
 """Portable local-first Motion Webtoon Studio. Python 3.11+ standard library only."""
 from __future__ import annotations
-import argparse, http.client, hashlib, io, html, json, os, re, shutil, sqlite3, sys, tempfile, time, uuid, zipfile
+import argparse, contextlib, http.client, hashlib, io, html, json, os, re, shutil, sqlite3, sys, tempfile, time, uuid, zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -91,6 +91,32 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
         if 'candidate_digest' not in {r[1] for r in self.db.execute('PRAGMA table_info(chapters)')}:self.db.execute('ALTER TABLE chapters ADD COLUMN candidate_digest TEXT')
         if 'qa_digest' not in {r[1] for r in self.db.execute('PRAGMA table_info(chapters)')}:self.db.execute('ALTER TABLE chapters ADD COLUMN qa_digest TEXT')
     def close(self):self.db.close()
+    @contextlib.contextmanager
+    def exclusive_worker(self):
+        """Hold the project's only worker slot. The OS drops the lock when a process dies, so any
+        lease still recorded once we own it belongs to a dead worker and is safe to requeue."""
+        with open(self.root/'worker.lock','a+b') as f:
+            deadline=time.monotonic()+3 # a just-killed worker can take a moment to exit
+            while True:
+                f.seek(0)
+                try:
+                    if os.name=='nt':
+                        import msvcrt;msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+                    else:
+                        import fcntl;fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except OSError as e:
+                    if time.monotonic()>=deadline:raise ValueError('Another worker is already running for this project') from e
+                    time.sleep(.1)
+            try:
+                self.db.execute('BEGIN IMMEDIATE')
+                try:
+                    self.db.execute("UPDATE chapters SET state='queued',token=NULL,expires=NULL WHERE state='working'")
+                    self.setmeta('design_token','');self.setmeta('design_expiry','0');self.db.execute('COMMIT')
+                except BaseException:self.db.execute('ROLLBACK');raise
+                yield
+            finally:
+                if os.name=='nt':f.seek(0);msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
     def meta(self,k,default=None):
         v=self.db.execute('SELECT v FROM meta WHERE k=?',(k,)).fetchone();return v[0] if v else default
     def setmeta(self,k,v):self.db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v',(k,str(v)))
@@ -203,11 +229,14 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
         characters=registry['characters']; scene_assets=registry['assets']
         row=self.db.execute('SELECT title,body FROM chapters WHERE id=?',(chapter,)).fetchone()
         if plan.get('story_sha256')!=sha(canonical([row['title'],row['body']])):raise ValueError('Plan not bound to exact story chapter')
-        files={}; pages=[]
+        files={}; pages=[]; checked={}
         def add(ref):
+            # Decode each distinct file once per pass; published bytes are the ones checked here.
+            key=(ref['file'],ref['sha256'])
+            if key in checked:return checked[key]
             name,data=self._asset(ref)
             if name not in files and sum(map(len,files.values()))+len(data)>MAX_CHAPTER_MEDIA:raise ValueError('Unique chapter media exceeds 192 MiB cap')
-            files[name]=data;return 'media/'+name
+            files[name]=data;checked[key]='media/'+name;return checked[key]
         for page in plan['pages']:
             if not isinstance(page.get('dialogue'),list) or len(page['dialogue'])>12:raise ValueError('Dialogue must be a list of at most 12 bubbles')
             layers=[]
@@ -457,16 +486,20 @@ def main(argv=None):
             atomic(path,canonical(candidate));print('UNAPPROVED candidate: '+str(path))
         elif a.cmd=='run':
             if min(a.min_disk_gb,a.min_ram_gb)<0 or a.poll_seconds<1:raise ValueError('Invalid guard settings')
-            while True:
-                ram=memory_available_gb();ac=ac_connected()
-                if s.meta('paused')=='1':print('paused',flush=True);break
-                guard='low-ram' if ram is None and os.name=='nt' or ram is not None and ram<a.min_ram_gb else 'battery' if os.name=='nt' and not a.allow_battery and ac is not True else None
-                state=guard or s.run_once(min_disk_gb=a.min_disk_gb);print(state,flush=True)
-                if state in ('low-ram','low-disk','battery') and a.wait_resources and not a.once:time.sleep(max(15,min(120,a.poll_seconds*6)));continue
-                if a.once or state not in ('done','busy'):break
-                if state=='busy':time.sleep(a.poll_seconds)
+            with s.exclusive_worker():run_worker(s,a)
     except (OSError,ValueError,sqlite3.Error) as e:print('Error:',e,file=sys.stderr);return 2
     except KeyboardInterrupt:print('Interrupted; checkpoint preserved');return 130
     finally:s.close()
     return 0
+
+def run_worker(s,a):
+    while True:
+        ram=memory_available_gb();ac=ac_connected()
+        if s.meta('paused')=='1':print('paused',flush=True);break
+        guard='low-ram' if ram is None and os.name=='nt' or ram is not None and ram<a.min_ram_gb else 'battery' if os.name=='nt' and not a.allow_battery and ac is not True else None
+        state=guard or s.run_once(min_disk_gb=a.min_disk_gb);print(state,flush=True)
+        if state in ('low-ram','low-disk','battery') and a.wait_resources and not a.once:time.sleep(max(15,min(120,a.poll_seconds*6)));continue
+        if a.once or state not in ('done','busy'):break
+        if state=='busy':time.sleep(a.poll_seconds)
+
 if __name__=='__main__':utf8_console();raise SystemExit(main())
