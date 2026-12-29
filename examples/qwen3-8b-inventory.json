@@ -1,0 +1,79 @@
+{
+ "model": "OpenVINO/Qwen3-8B-int4-ov",
+ "revision": "5c47abf4b8e12ebe8e99745bb0c1ec17e0c0abcc",
+ "license": "apache-2.0",
+ "files": {
+  "generation_config.json": {
+   "size": 214,
+   "digest": "be89f8af8cb53cdfeaa15cc2c340fe0ce5b01378"
+  },
+  "openvino_config.json": {
+   "size": 527,
+   "digest": "cc25b26a5fca3b0e524cc2f524ebf7350d1ebe92"
+  },
+  "special_tokens_map.json": {
+   "size": 613,
+   "digest": "ac23c0aaa2434523c494330aeb79c58395378103"
+  },
+  "added_tokens.json": {
+   "size": 707,
+   "digest": "b54f9135e44c1e81047e8d05cb027af8bc039eed"
+  },
+  "config.json": {
+   "size": 1537,
+   "digest": "4e2a09ac9e0234a2541c41ed1eb618078b24547c"
+  },
+  ".gitattributes": {
+   "size": 1570,
+   "digest": "52373fe24473b1aa44333d318f578ae6bf04b49b"
+  },
+  "chat_template.jinja": {
+   "size": 4168,
+   "digest": "01be9b307daa2d425f7c168c9fb145a286e0afb4"
+  },
+  "README.md": {
+   "size": 5368,
+   "digest": "f8cfce3ce251d4ecdce3003b9582c75966d340c9"
+  },
+  "tokenizer_config.json": {
+   "size": 5404,
+   "digest": "ddaf69808214a44fdd26d3785b66c1367c78277a"
+  },
+  "openvino_detokenizer.xml": {
+   "size": 11650,
+   "digest": "fa0c668777f897eae2dc972b7a919c19714d64bc"
+  },
+  "openvino_tokenizer.xml": {
+   "size": 28644,
+   "digest": "569aedd48e4fe546e7469b6ad6afbd8c121d3ebc"
+  },
+  "merges.txt": {
+   "size": 1671853,
+   "digest": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+  },
+  "openvino_detokenizer.bin": {
+   "size": 2189717,
+   "digest": "d73093f72c80ebcaffb76a192727170ecd3c6a06c4df52df0e76b3f70ad9d7f7"
+  },
+  "vocab.json": {
+   "size": 2776833,
+   "digest": "4783fe10ac3adce15ac8f358ef5462739852c569"
+  },
+  "openvino_model.xml": {
+   "size": 3807005,
+   "digest": "93dfffc565b9bb5fa59eafccf2d26864c877fc13"
+  },
+  "openvino_tokenizer.bin": {
+   "size": 5588835,
+   "digest": "63c613e041e2d7f84f7376d6b628b72c8af29259b4d1b27540035f0d9ef034b3"
+  },
+  "tokenizer.json": {
+   "size": 11422654,
+   "digest": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+  },
+  "openvino_model.bin": {
+   "size": 4855348053,
+   "digest": "f2e6960fde61d24a83c477c46f9ee7158748762089f2018fc2bb6a6d6c7f2a7e"
+  }
+ }
+}
