@@ -11,7 +11,7 @@ from book_import import read_book
 from studio import Studio, atomic, canonical, sha, sha_file, split_story, utf8_console
 from local_engine import W, H, auto_run, create_identity, lock_identity
 
-RENDERER = 'gif-v2'
+RENDERER = 'gif-v3'
 FRAMES, FRAME_MS = 20, 120
 PAPER, INK, NIGHT = '#ffffff', '#141821', '#10141d'
 RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{i}' for d in ('com', 'lpt') for i in range(1, 10))}
@@ -28,13 +28,14 @@ def folder_name(title):
     return '_' + name if name.split('.')[0].casefold() in RESERVED else name
 
 
-def add_novel(library, story, title=None, part_size=10):
+def add_novel(library, story, title=None, part_size=10, scenes=14):
+    if type(scenes) is not int or not 4 <= scenes <= 60: raise ValueError('Choose 4 to 60 scenes per chapter')
     story = Path(story)
     text = read_book(story); part_ranges(len(split_story(text)), part_size)
     root = Path(library).resolve() / folder_name(title or story.stem)
     if root.exists(): raise ValueError(f'{root.name} is already in the library')
     s = Studio(root)
-    try: s.import_story(text); s.setmeta('part_size', part_size); s.setmeta('novel_title', title or story.stem)
+    try: s.import_story(text); s.setmeta('part_size', part_size); s.setmeta('scenes_per_chapter', scenes); s.setmeta('novel_title', title or story.stem)
     finally: s.close()
     return root
 
@@ -80,9 +81,9 @@ def bubble_strip(dialogue):
         raise ValueError('Hindi and other joined scripts cannot be drawn correctly in GIFs by this Pillow build; chapter held')
     speech, name, pad, y, boxes = font(30), font(22, True), 24, 22, []
     for i, b in enumerate(dialogue):
-        narrator = b['speaker'] == 'Narrator'; lines = wrap(b['text'], speech, W - 80 - 2 * pad)
-        width = round(max([speech.getlength(x) for x in lines] + [0 if narrator else name.getlength(b['speaker'])])) + 2 * pad
-        height = 2 * pad + 40 * len(lines) + (0 if narrator else 30)
+        narrator = b['speaker'] == 'Narrator'; named = not narrator and bool(b['speaker']); lines = wrap(b['text'], speech, W - 80 - 2 * pad)
+        width = round(max([speech.getlength(x) for x in lines] + [name.getlength(b['speaker']) if named else 0])) + 2 * pad
+        height = 2 * pad + 40 * len(lines) + (30 if named else 0)
         x = (W - width) // 2 if narrator else 40 if i % 2 == 0 else W - 40 - width
         boxes.append((x, y, width, height, narrator, b['speaker'], lines)); y += height + 20
     strip = Image.new('RGB', (W, y + 12), NIGHT); d = ImageDraw.Draw(strip)
@@ -90,7 +91,7 @@ def bubble_strip(dialogue):
         if narrator: d.rectangle((x, y, x + width, y + height), fill='#f5ecd9', outline='#b8925a', width=3)
         else: d.rounded_rectangle((x, y, x + width, y + height), 30, fill=PAPER, outline=INK, width=3)
         ty = y + pad - 4
-        if not narrator: d.text((x + pad, ty), speaker, font=name, fill='#8a3b12'); ty += 30
+        if not narrator and speaker: d.text((x + pad, ty), speaker, font=name, fill='#8a3b12'); ty += 30
         for line in lines: d.text((x + pad, ty), line, font=speech, fill=INK); ty += 40
     return strip
 
@@ -153,7 +154,7 @@ def publish(s):
         title, pages, files, _ = s._prepare(row['id']); digests = {}; body = []
         for i, page in enumerate(pages, 1):
             data, height = page_gif(page, files); name = f'page-{i:03}.gif'; atomic(folder / name, data); digests[name] = sha(data)
-            alt = html.escape(' '.join(f"{b['speaker']}: {b['text']}" for b in page['dialogue']), quote=True)
+            alt = html.escape(' '.join(f"{b['speaker']}: {b['text']}" if b['speaker'] else b['text'] for b in page['dialogue']), quote=True)
             body.append(f'<img src="{name}" width="{W}" height="{height}" loading="lazy" alt="{alt}">')
         t = html.escape(title); reader = f'<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title><style>body{{margin:0;background:{NIGHT};color:#eee;font:18px system-ui}}main{{max-width:{W}px;margin:auto}}h1{{padding:1rem}}img{{display:block;width:100%;height:auto}}</style><main><h1>{t}</h1>{"".join(body)}</main></html>'.encode()
         atomic(folder / 'index.html', reader); digests['index.html'] = sha(reader)
@@ -180,14 +181,14 @@ def run(s, allow_battery=False):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--library', default='Library'); sub = p.add_subparsers(dest='cmd', required=True)
-    q = sub.add_parser('add'); q.add_argument('story'); q.add_argument('--title'); q.add_argument('--part-size', type=int, default=10)
+    q = sub.add_parser('add'); q.add_argument('story'); q.add_argument('--title'); q.add_argument('--part-size', type=int, default=10); q.add_argument('--scenes', type=int, default=14)
     q = sub.add_parser('characters'); q.add_argument('novel'); q.add_argument('spec'); q.add_argument('--art', help='folder with <id>-front.png, <id>-side.png and <id>-back.png')
     q = sub.add_parser('approve-chapter'); q.add_argument('novel'); q.add_argument('chapter', type=int); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('approve-characters'); q.add_argument('novel'); q.add_argument('--reviewed', action='store_true')
     q = sub.add_parser('run'); q.add_argument('novel'); q.add_argument('--allow-battery', action='store_true')
     q = sub.add_parser('status'); q.add_argument('novel'); a = p.parse_args(argv); s = None
     try:
-        if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size)); return 0
+        if a.cmd == 'add': print('Added:', add_novel(a.library, a.story, a.title, a.part_size, a.scenes)); return 0
         s = open_novel(Path(a.library) / folder_name(a.novel))
         if a.cmd == 'characters': create_identity(s, json.loads(Path(a.spec).read_text(encoding='utf-8')), a.art); print('Review the sheets in', s.root / 'assets' / 'identity')
         elif a.cmd == 'approve-characters':

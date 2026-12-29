@@ -25,6 +25,9 @@ class Bubbles(unittest.TestCase):
             edge = strip.crop((0, strip.height - 8, strip.width, strip.height))
             self.assertEqual(len(edge.getcolors()), 1, 'nothing may touch the bottom edge')
 
+    def test_unnamed_speech_has_no_empty_name_line(self):
+        self.assertLess(bubble_strip([{'speaker': '', 'text': 'Run!'}]).height, bubble_strip([{'speaker': 'Mira', 'text': 'Run!'}]).height)
+
     def test_unbroken_text_is_wrapped_inside_the_page(self):
         strip = bubble_strip([{'speaker': 'Mira', 'text': 'A' * 200}])
         self.assertEqual(len(strip.crop((strip.width - 12, 0, strip.width, strip.height)).getcolors()), 1)
@@ -105,7 +108,8 @@ class Library(unittest.TestCase):
     def test_part_size_is_validated_and_fixed_for_the_novel(self):
         with self.assertRaises(ValueError): self.novel('Bad', part_size=30)
         self.assertFalse((self.root / 'Bad').exists())
-        s = self.novel('Good', part_size=15); self.assertEqual(s.meta('part_size'), '15')
+        s = self.novel('Good', part_size=15); self.assertEqual(s.meta('part_size'), '15'); self.assertEqual(s.meta('scenes_per_chapter'), '14')
+        with self.assertRaises(ValueError): self.novel('Many', scenes=99)
 
 
 if __name__ == '__main__':

@@ -152,6 +152,8 @@ def source_beats(body,characters):
             label,rest=line.split(':',1)
             if label.strip().casefold() in names:speaker=names[label.strip().casefold()];text=rest.strip()
         if speaker!='narrator' and len(text)>1 and (text[0],text[-1]) in [('"','"'),('“','”'),("'","'")]:text=text[1:-1]
+        spoken=re.fullmatch(r'"([^"]+)"|“([^“”]+)”',text) if speaker=='narrator' else None
+        if spoken:speaker='voice';text=(spoken[1] or spoken[2]).strip() # speech whose speaker the text does not name here
         for who,part in (quoted_parts(text,names) if speaker=='narrator' else None) or [(speaker,text)]:
             while len(part)>500:
                 cut=max(part.rfind(' ',0,500),part.rfind('।',0,500),part.rfind('.',0,500))
@@ -369,15 +371,19 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
             panels,changes=apply_feedback(calibration,beats,panels)
         from mood import moods_for
         assets={};pages=[];prior=None;context=''
-        for panel,beat,mood in zip(panels,beats,moods_for(beats)):
+        if s.meta('scenes_per_chapter'):
+            from scenes import group_scenes
+            jobs=[({**panels[g['at']],'camera':g['camera']},g['key'],g['mood'],g['beats']) for g in group_scenes(beats,int(s.meta('scenes_per_chapter')))]
+        else:jobs=[(panel,{'speaker':'narrator','text':'Someone is speaking.'} if beat['speaker']=='voice' else beat,mood,[beat]) for panel,beat,mood in zip(panels,beats,moods_for(beats))]
+        for panel,beat,mood,dialogue in jobs:
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause before design publication')
             pairs,prior=(provider_panel(s,image_worker_url,beat,panel,characters,prior,timeout=image_timeout,scene_manifest=scene_manifest,scene_digest=scene_digest,context=context,mood=mood) if image_worker_url else panel_layer(s,panel['scene'],beat,panel,characters,source_hash,prior))
             design_refresh(s,token,seconds=max(300,image_timeout+120))
             if s.meta('paused')=='1':raise ValueError('Deliberate pause after panel inference; candidate not published')
-            if beat['speaker']=='narrator':context=beat['text']
+            context=next((b['text'] for b in reversed(dialogue) if b['speaker']=='narrator'),context)
             for layer,ref in pairs:assets[layer['asset_id']]=ref
-            pages.append({'continuity':{'timeline':f'chapter-{chapter}-beat-{panel["beat"]}','clothing':'outfit-v1','accessories':'accessory-v1','scenery':panel['scene']+'-v1','lighting':'scene-light-v1'},'layers':[l for l,r in pairs],'dialogue':[beat]})
+            pages.append({'continuity':{'timeline':f'chapter-{chapter}-beat-{panel["beat"]}','clothing':'outfit-v1','accessories':'accessory-v1','scenery':panel['scene']+'-v1','lighting':'scene-light-v1'},'layers':[l for l,r in pairs],'dialogue':dialogue})
         registry={'characters':characters,'assets':assets,'identity_digest':s.meta('identity_digest'),'render_engine':engine}
         rdigest=sha(canonical(registry));rfile=f'assets/registries/{chapter:04}-{rdigest}.json'
         candidate={'chapter':chapter,'approved':False,'registry_file':rfile,'registry_sha256':rdigest,'story_sha256':source_hash,'pages':pages,'layout_source':'strict-local-model' if layout is not None or worker_url else 'rule-based','render_source':engine,'layout_feedback':changes,'design_configuration':configuration}

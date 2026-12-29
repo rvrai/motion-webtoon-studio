@@ -271,9 +271,9 @@ CREATE TABLE IF NOT EXISTS volumes(first_id INTEGER PRIMARY KEY,last_id INTEGER 
                         if ref.get(field)!=page['continuity'][key]:raise ValueError(f'Character render {key} mismatch')
             bubbles=[]
             for bubble in page['dialogue']:
-                if bubble['speaker'] not in characters and bubble['speaker']!='narrator':raise ValueError('Unknown dialogue speaker')
+                if bubble['speaker'] not in characters and bubble['speaker'] not in ('narrator','voice'):raise ValueError('Unknown dialogue speaker')
                 if not isinstance(bubble['text'],str) or not 0<len(bubble['text'])<=500:raise ValueError('Dialogue text invalid')
-                item={'speaker':characters[bubble['speaker']]['name'] if bubble['speaker'] in characters else 'Narrator','text':bubble['text']}
+                item={'speaker':characters[bubble['speaker']]['name'] if bubble['speaker'] in characters else '' if bubble['speaker']=='voice' else 'Narrator','text':bubble['text']}
                 if 'placement' in bubble:
                     anchor=bubble['placement']
                     if not isinstance(anchor,dict) or set(anchor)!={'x','y','width','style','tail'} or any(type(anchor[k])!=int for k in ('x','y','width')):raise ValueError('Invalid dialogue anchor')
