@@ -37,6 +37,16 @@ def undrawn(text):
     """Drop quoted words: the model draws any speech it is shown as garbled lettering."""
     return re.sub(r'\s+',' ',re.sub(r'"[^"]*"|“[^”]*”','',text)).strip()
 
+TRAVEL=re.compile(r'\b(?:walk|ran|run|running|stride|strode|march|rush|hurr(?:y|ied)|sprint|dash|flee|fled|climb|wander|cross)(?:ed|s|es|ing)?\b',re.I)
+AWAY=re.compile(r'\b(?:toward|towards|away|across|into|through|along|cross(?:ed|es|ing)?)\b',re.I)
+NOT_TRAVEL=re.compile(r'\bcross(?:ed|es|ing)? (?:his|her|their|my|your) (?:mind|arms|legs|face)|\b(?:river|road|path|street|stream|wall|blood|water)s? runs?\b',re.I)
+def reference_view(req):
+    """Standing front views make the model pose people; travel needs a side or back view."""
+    if req['camera']=='close' or req.get('speaker','narrator')!='narrator':return 'front'
+    text=undrawn(req['beat'])
+    if not TRAVEL.search(text) or NOT_TRAVEL.search(text):return 'front'
+    return 'back' if AWAY.search(text) else 'side'
+
 def moment(req,characters):
     context=undrawn(req.get('context',''));speaker=req.get('speaker','narrator')
     if speaker not in characters:return f'Show this moment: {undrawn(req["beat"]) or context}'
@@ -67,10 +77,10 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     if sha(canonical(scene_manifest))!=scene_digest:raise ValueError('Scene manifest changed')
     scene=scene_manifest.get('scenes',{}).get(req['scene'])
     if not isinstance(scene,dict) or not isinstance(scene.get('version'),str) or not scene['version']:raise ValueError('Missing reviewed scene reference')
-    cells=[];receipt=[];people=[]
+    cells=[];receipt=[];people=[];view=reference_view(req)
     for cid,character in subjects.items():
         images=[checked_image(root,character[v]) for v in ('front','side','back')]
-        cells.append(images[0])
+        cells.append(images[('front','side','back').index(view)])
         if req['camera']=='close':cells.append(face_crop(images[0]))
         receipt.append({'character_id':cid,'version':character['version'],'views':[character[v]['sha256'] for v in ('front','side','back')]})
         people.append(character['name']+(f' ({character["appearance"]})' if character.get('appearance') else ''))
@@ -78,7 +88,9 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     receipt.append({'scene':req['scene'],'version':scene['version'],'sha256':scene['sha256']})
     shot={'wide':'Wide shot, full bodies in the environment','medium':'Medium shot from the waist up','close':'Close-up portrait of the face'}[req['camera']]
     cast=f'Exactly {len(people)} {"person" if len(people)==1 else "people"}: '+' and '.join(people)+'. Copy each face, skin tone, hairstyle, outfit and accessories exactly from the reference.' if people else 'Nobody is present.'
-    prompt=f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture and time of day. {moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
+    travel={'front':'','side':undrawn(req['beat'])+' They are mid-stride, seen from the side, legs apart in motion. ','back':undrawn(req['beat'])+' They are mid-stride, seen from behind, moving away into the scene. '}[view]
+    if len(people)==1:travel=travel.replace('They are','The person is')
+    prompt=travel+f'One single full-color illustration filling the whole frame, painted cel shading, rich cinematic lighting. {shot}. {cast} The place is the location shown at the right of the reference, same architecture, time of day and light. {"" if travel else moment(req,characters)} Natural dynamic poses and fitting expressions. No writing anywhere, no borders, no extra people.'
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
     actual=generator(prompt,refs,seed)

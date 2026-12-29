@@ -51,6 +51,17 @@ class FluxReferenceContract(unittest.TestCase):
     with self.assertRaises(ValueError):provider_panel(self.s,'http://127.0.0.1:9/x',beat,{'scene':'garden','camera':'wide'},self.chars,None,context='Mira ran.')
   finally:local_engine.request_local_json=real
   self.assertEqual([(r['speaker'],r['context']) for r in sent],[('mira','Mira ran.'),('narrator','Mira ran.')])
+ def test_travel_uses_the_view_that_matches_the_movement(self):
+  from flux_ref_worker import reference_view
+  narration=lambda beat,camera='wide':reference_view({'beat':beat,'speaker':'narrator','camera':camera})
+  self.assertEqual(narration('Mira and Tavi crossed the old stone bridge.'),'back')
+  self.assertEqual(narration('Tavi walked toward the gate.'),'back')
+  self.assertEqual(narration('Mira ran.'),'side')
+  for still in ('Mira noticed a lantern.','A thought crossed her mind.','The river runs deep.'):self.assertEqual(narration(still),'front',still)
+  self.assertEqual(narration('Mira walked away.','close'),'front')
+  self.assertEqual(reference_view({'beat':'I walked away!','speaker':'mira','camera':'wide'}),'front')
+ def test_travel_prompt_leads_with_the_action(self):
+  prompt=self.prompt_for(beat='Mira walked across the bridge.');self.assertTrue(prompt.startswith('Mira walked across the bridge.'),prompt[:80]);self.assertIn('seen from behind',prompt)
  def test_close_shot_adds_a_face_reference(self):
   seen={}
   def fake(camera):
