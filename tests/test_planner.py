@@ -51,7 +51,7 @@ class Planner(unittest.TestCase):
         from planner import name_speakers
         say = lambda t: {'speaker': 'voice', 'text': t}; tell = lambda t: {'speaker': 'narrator', 'text': t}
         groups = [{'beats': [tell('She stopped.'), say('Who is there?')]}, {'beats': [say('Only me.'), tell('He laughed.')]}, {'beats': [tell('Rain fell.')]}]
-        model = Model(); self.assertEqual(name_speakers(groups, {'characters': {'mira': PERSON}}, model), [['mira'], ['mira'], []])
+        model = Model(); self.assertEqual(name_speakers(groups, [{'characters': {'mira': PERSON}}] * len(groups), model), [['mira'], ['mira'], []])
         self.assertEqual(len(model.asked), 2); self.assertIn('mira: "Who is there?"', model.asked[1]); self.assertIn('(1) "Only me."', model.asked[1])
 
     def test_unknown_speaker_leaves_the_line_unnamed_instead_of_losing_the_chapter(self):
@@ -83,6 +83,36 @@ class Planner(unittest.TestCase):
     def test_scene_that_cannot_be_planned_shows_its_place(self):
         board = plan_chapter(GROUPS, new_bible(), Model(FOUND, ONE, 'x', 'x', 'x'))[0]
         self.assertEqual((board['scenes'][1]['location'], board['scenes'][1]['characters']), ('steel-vault', [])); self.assertEqual(board['simplified'], [2]); self.assertIn('guard drew a blade', board['scenes'][1]['direction'])
+
+    def offers(self, bible, groups, *replies):
+        model = Model(*replies); plan_chapter(groups, bible, model); return [(c[1]['properties']['characters'].get('items', {}).get('enum', []), c[1]['properties']['location']['enum']) for c in model.calls[1:]]
+
+    def test_people_from_earlier_chapters_are_only_offered_near_their_name(self):
+        bible = self.start(); bible['seen'] = {'mira': 9}; say = lambda t: {'beats': [{'speaker': 'narrator', 'text': t}]}
+        got = self.offers(bible, [say('Mira thought of the guard.'), say('Snow fell.'), say('A soldier raised his whip.')], NONE, {**ONE, 'characters': []}, {**ONE, 'characters': [], 'direction': 'Snow falls.'}, {**ONE, 'characters': [], 'direction': 'A whip cracks.', 'camera': 'close'})
+        self.assertEqual([p for p, _ in got], [['mira', 'the-guard'], ['mira', 'the-guard'], ['mira']])
+
+    def test_who_a_text_is_talking_about(self):
+        from planner import talks_of
+        for name, text, yes in (('Broad-shouldered Slave', 'the broad-shouldered man', 1), ('Old policeman', 'an old road', 0), ('Old policeman', 'the policeman said', 1), ('Young Soldier', 'another soldier, older', 0), ('Young Soldier', 'the young soldier', 1), ("Mountain King's Larva", 'the mountain wind', 0), ("Mountain King's Larva", 'the Mountain King roared', 1), ('Shifty Slave', 'the shifty guy', 1), ('\u092e\u0940\u0930\u093e', '\u092e\u0940\u0930\u093e \u0906\u0908', 1)):
+            with self.subTest(name=name, text=text): self.assertEqual(talks_of(name, text), bool(yes))
+
+    def test_a_place_left_behind_is_not_offered_again(self):
+        bible = self.start(); say = lambda t: {'beats': [{'speaker': 'narrator', 'text': t}]}; found = {'characters': [], 'locations': [{'name': 'Snowy Pass', 'description': 'white cliffs, grey sky'}]}; there = {**ONE, 'characters': [], 'location': 'snowy-pass'}
+        got = self.offers(bible, [say('It began.'), say('Snow fell.')], found, there, {**there, 'direction': 'Snow falls.'})
+        self.assertEqual([l for _, l in got], [['snowy-pass', 'steel-vault'], ['snowy-pass']])
+
+    def test_new_place_may_not_copy_another_places_description(self):
+        copy = {'characters': [], 'locations': [{**FOUND['locations'][0], 'name': 'Slave Camp'}]}; good = {'characters': [], 'locations': [{'name': 'Slave Camp', 'description': 'fire pit under a rock, snow'}]}
+        bible = plan_chapter(GROUPS, self.start(), Model(copy, good, ONE, TWO))[1]; self.assertIn('fire pit', bible['locations']['slave-camp']['description'])
+
+    def test_outfit_words_do_not_point_back_to_an_earlier_answer(self):
+        rags = {**RAGS, 'appearance': 'Same age, build, face and hair as until now, now wearing a torn grey tunic and bare feet.'}
+        bible = plan_chapter(GROUPS, self.start(), Model(NONE, {**ONE, 'characters': []}, TWO, wears={'Mira': rags}))[1]; self.assertEqual(bible['characters']['mira-prison-rags']['appearance'], 'wearing a torn grey tunic and bare feet.')
+
+    def test_room_for_every_new_person_of_a_busy_chapter(self):
+        from planner import found_schema
+        self.assertGreaterEqual(found_schema(new_bible())['properties']['characters']['maxItems'], 6)
 
     def test_new_outfit_keeps_the_person_and_lasts_into_later_chapters(self):
         dressed = {**ONE, 'characters': ['mira-prison-rags']}; board, bible, added = plan_chapter(GROUPS, self.start(), Model(NONE, dressed, TWO, wears={'Mira': RAGS}))

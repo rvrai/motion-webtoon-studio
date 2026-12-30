@@ -30,7 +30,7 @@ COLOR = {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$'}
 
 def found_schema(bible):
     color = COLOR
-    return {'type': 'object', 'properties': {'characters': listing(4, name=text_schema(40), appearance=text_schema(280), hair=color, skin=color, clothing=color, accessory=color),
+    return {'type': 'object', 'properties': {'characters': listing(6, name=text_schema(40), appearance=text_schema(280), hair=color, skin=color, clothing=color, accessory=color),
                                             'locations': listing(2 if bible['locations'] else 3, name=text_schema(30), description=text_schema(280))}, 'required': ['characters', 'locations'], 'additionalProperties': False}
 
 
@@ -98,12 +98,21 @@ def hair_color(appearance):
     return HAIR[found[1].casefold()] if found else None
 
 
-def merge_found(bible, found):
+POINTS_BACK = re.compile(r'^.*?\b(?:as|until|than) (?:until )?(?:now|before)\b[\s,.;]*(?:(?:but|and|now)\b\s*)*', re.I)
+def outfit_words(text):
+    """"Same face as until now, now wearing rags" means nothing to the painter, who sees the person's picture instead."""
+    return POINTS_BACK.sub('', text).strip() or text
+
+
+def merge_found(bible, found, last=True):
     out = copy.deepcopy(bible); added = {'characters': [], 'locations': []}; out.setdefault('wearing', {})
     for x in found['locations']:
         name = bounded(x['name'], 30, 'name'); key = key_for(name)
         if key in out['locations']: continue
         description = scenery(sentences(x['description'], 280, 'description')) or name + '.'
+        if any(difflib.SequenceMatcher(None, plain(description), plain(v['description'])).ratio() > .75 for v in out['locations'].values()):
+            if not last: raise ValueError(f'the description of {name} repeats another place; describe what {name} itself looks like in the story')
+            description = name + '.'
         out['locations'][key] = {'name': name, 'description': description}; added['locations'].append(key)
     for x in found['characters']:
         name = bounded(x['name'], 40, 'name'); key = key_for(name)
@@ -124,7 +133,7 @@ def change_clothes(bible, base, x, story):
     if label == FIRST: bible['wearing'][base] = base; return None
     key = key_for(f'{base[:14]} {label}'); old = bible['characters'].get(key)
     if old and old.get('base') != base: raise ValueError(f'{label} is not a usable outfit label')
-    if not old: bible['characters'][key] = {**person, 'name': f"{person['name'][:26]} ({label})", 'base': base, 'appearance': sentences(x['appearance'], 280, 'appearance'), **color(x, 'clothing')}
+    if not old: bible['characters'][key] = {**person, 'name': f"{person['name'][:26]} ({label})", 'base': base, 'appearance': outfit_words(sentences(x['appearance'], 280, 'appearance')), **color(x, 'clothing')}
     bible['wearing'][base] = key; return None if old else key
 
 
@@ -164,11 +173,12 @@ def check_speakers(answer, usable, count):
     return ['' if w == 'other' else w for w in who]
 
 
-def name_speakers(groups, usable, model):
+def name_speakers(groups, casts, model):
     """Who says each line the book leaves unnamed: one list per scene. A failed answer only costs the names.
     One scene at a time: asking about many at once made the model swap whole conversations."""
-    out = []; cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()); before = []
-    for g, x in enumerate(groups):
+    out = []; before = []
+    for g, (x, usable) in enumerate(zip(groups, casts)):
+        cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items())
         count = sum(b['speaker'] == 'voice' for b in x['beats']); who = [''] * count
         if count and usable['characters']:
             text = list(before[-8:]); n = 0
@@ -196,6 +206,25 @@ def relevant(bible, text, limit=12):
     return {'characters': {wearing.get(k, k): bible['characters'][wearing.get(k, k)] for k in keep}, 'locations': {k: places[k] for k in spots}}
 
 
+WEAK = {'old', 'young', 'older', 'tall', 'dark', 'man', 'woman', 'boy', 'girl', 'child', 'slave', 'soldier', 'guard', 'mountain', 'city', 'room', 'camp', 'road', 'station'}
+def talks_of(name, text):
+    """Whether a text refers to this person or place: by every word of the name, or by enough of its telling words."""
+    if not name.isascii(): return name.strip().casefold() in text.casefold()
+    parts = [w for w in plain(name).split() if len(w) > 2 and w != 'the'] or plain(name).split(); found = [w for w in parts if w in plain(text).split()]
+    return bool(parts) and (len(found) == len(parts) or len(found) * 2 >= len(parts) and any(w not in WEAK for w in found))
+
+
+def in_scene(usable, bible, added, groups, i, scenes):
+    """Who and where one scene may show. The lead and this chapter's newcomers are always possible; anyone else from earlier
+    chapters only near their name, and an earlier place only until the story has moved on or when it is named."""
+    text = ' '.join(words(g) for g in groups[max(0, i - 1):i + 2]); near = lambda v: talks_of(v['name'].split('(')[0], text)
+    seen = bible.get('seen', {}); base = lambda k: bible['characters'][k].get('base', k); lead = max((k for k in seen), key=lambda k: seen[k], default=None); here = scenes[-1]['location'] if scenes else None
+    people = {k: v for k, v in usable['characters'].items() if not seen or base(k) == lead or base(k) in added['characters'] or k in added['characters'] or near(bible['characters'][base(k)])}
+    fresh = added['locations']; moved = any(x['location'] in fresh for x in scenes)
+    places = {k: v for k, v in usable['locations'].items() if k in fresh or k == here or near(v) or not moved}
+    return {'characters': people, 'locations': places or usable['locations']}
+
+
 def words(group): return ' '.join(b['text'] if b['speaker'] == 'narrator' else f'"{b["text"]}"' for b in group['beats'])
 
 
@@ -210,22 +239,24 @@ def plan_chapter(groups, bible, model):
               'characters: only NEW people or creatures who speak or act here, most important first, also unnamed ones (name them by what sets them apart, such as Broad-shouldered Slave). The same person under another name is not new. '
               'appearance: always give age, build, hair color and style, face, then exact clothing, under 35 words; take them from the story and choose fitting details it leaves out. '
               'locations: only NEW places where scenes happen. description: empty scenery only, never mention anyone; architecture or landscape, light and time of day, under 35 words.')
-    updated, added = ask(model, prompt, found_schema(bible), lambda a, last: merge_found(bible, a))
+    updated, added = ask(model, prompt, found_schema(bible), lambda a, last: merge_found(bible, a, last))
     low = plain(text); present = [k for k in people if any(w in low.split() for w in plain(bible['characters'][k]['name']).split() if len(w) > 2 and w not in ('the', 'old', 'young'))][:2]
     for k in present:
         name = bible['characters'][k]['name']
         prompt = (RULES + f'<story>\n{text}\n</story>\nWhat is {name} wearing in this story? Until now: {people[k]["appearance"]}\nSaved outfits: {closet(k)}.\n'
                   f'evidence: copy the exact words from the story that mention clothes, armor or rags worn by {name}, or leave it empty if there are none. '
                   'changed: true only if those words clearly differ from the outfit until now, for example after waking in another world, body or time. label: two words for the new clothes, or a saved outfit they return to. '
-                  'appearance: the same age, build, face and hair as until now, then the new clothes only, under 35 words. clothing: main color of the new clothes.')
+                  'appearance: the same age, build, face and hair as until now, then the new clothes only, from head to feet including shoes or bare feet, nothing kept from the old outfit, under 35 words. clothing: main color of the new clothes.')
         try: new = ask(model, prompt, dress_schema(), lambda a, last: change_clothes(updated, k, a, text))
         except PlanError: new = None # keep the clothes they had
         if new: added['characters'].append(new)
     groups = split(updated['characters']); usable = relevant(updated, text)
     for kind in added:
         for k in added[kind]: usable[kind][k] = updated[kind][k]
-    cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()) or '- nobody'; places = '\n'.join(f'- {k}: {v["description"]}' for k, v in usable['locations'].items()); scenes = []; simplified = []
+    everyone = usable; scenes = []; simplified = []; casts = []
     for g in groups:
+        usable = in_scene(everyone, updated, added, groups, len(scenes), scenes); casts.append(usable)
+        cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()) or '- nobody'; places = '\n'.join(f'- {k}: {v["description"]}' for k, v in usable['locations'].items())
         before = f'The story just before this scene (for understanding only): ...{words(groups[len(scenes) - 1])[-300:]}\nThat was in: {scenes[-1]["location"]}.\n' if scenes else ''
         tired = {scenes[-1]['camera']} if len(scenes) > 1 and scenes[-1]['camera'] == scenes[-2]['camera'] else set(); cameras = [c for c in CAMERAS if c not in tired]
         prompt = (RULES + f'Characters:\n{cast}\nLocations:\n{places}\n{before}<scene>\n{words(g)}\n</scene>\n'
@@ -233,10 +264,10 @@ def plan_chapter(groups, bible, model):
                   'No spoken words. characters: at most 2, only those visible in this moment; use nobody when the picture shows only a place, crowd or object. camera: close for faces and feelings, medium for people acting or talking, wide for places and action; do not mention the camera in direction. mood: the feeling of the scene.')
         try: scenes.append(ask(model, prompt, scene_schema(usable, cameras), lambda a, last: check_scene(a, usable, [x['direction'] for x in scenes], last)))
         except PlanError:
-            place = scenes[-1]['location'] if scenes else next((k for k in reversed(updated.get('recent', [])) if k in usable['locations']), None); simplified.append(len(scenes) + 1)
+            place = scenes[-1]['location'] if scenes else next((k for k in reversed(updated.get('recent', [])) if k in everyone['locations']), None); simplified.append(len(scenes) + 1)
             if not place or len(simplified) * 2 > len(groups): raise
             scenes.append(plain_scene(g, place))
-    for x, who in zip(scenes, name_speakers(groups, usable, model)): x['speakers'] = who
+    for x, who in zip(scenes, name_speakers(groups, casts, model)): x['speakers'] = who
     used = list(dict.fromkeys(x['location'] for x in scenes)); updated['recent'] = [k for k in updated.get('recent', []) if k not in used][-10:] + used
     seen = updated.setdefault('seen', {})
     for k in (updated['characters'][c].get('base', c) for x in scenes for c in x['characters']): seen[k] = seen.get(k, 0) + 1
