@@ -103,7 +103,7 @@ class Window:
         self.auto, self.battery = tk.BooleanVar(), tk.BooleanVar(); ttk.Checkbutton(b, text='Finish without my review', variable=self.auto).pack(side='left', padx=14); ttk.Checkbutton(b, text='Allow on battery', variable=self.battery).pack(side='left')
         c = ttk.LabelFrame(f, text='3  Work', padding=10); c.pack(fill='x'); row = ttk.Frame(c); row.pack(fill='x')
         self.go = ttk.Button(row, text='Start', style='Big.TButton', command=self.start); self.go.pack(side='left'); self.more = ttk.Button(row, text='Resume', style='Big.TButton', command=self.resume, state='disabled'); self.more.pack(side='left', padx=(8, 0)); self.halt = ttk.Button(row, text='Stop', style='Big.TButton', command=self.stop, state='disabled'); self.halt.pack(side='left', padx=8)
-        self.state = tk.StringVar(value='Not running'); ttk.Label(row, textvariable=self.state, wraplength=520, font=('Segoe UI', 11)).pack(side='left', padx=10)
+        self.state = tk.StringVar(value='Not running'); ttk.Label(row, textvariable=self.state, wraplength=400, font=('Segoe UI', 11)).pack(side='left', padx=10)
         self.bar = ttk.Progressbar(c, maximum=100); self.bar.pack(fill='x', pady=(10, 4)); self.count = tk.StringVar(); ttk.Label(c, textvariable=self.count).pack(anchor='w')
         d = ttk.LabelFrame(f, text='4  Needs you', padding=10); d.pack(fill='both', expand=True, pady=10); self.items = tk.Listbox(d, height=6, font=('Segoe UI', 10), activestyle='none'); self.items.pack(fill='both', expand=True); self.items.bind('<Double-1>', lambda e: self.look()); self.items.bind('<<ListboxSelect>>', lambda e: self.buttons()); self.rows = []
         r = ttk.Frame(d); r.pack(fill='x', pady=(8, 0)); self.acts = {}

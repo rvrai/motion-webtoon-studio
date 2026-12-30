@@ -24,12 +24,12 @@ Select the line, then:
 - **Redraw...** - for a character, design it again. For a chapter, give the page number and, if you like,
   describe the picture you want. Only that page is drawn again.
 
-Then press **Start** to continue. "Set aside" chapters could not be finished; the reason is shown, the other
-chapters carry on, and pressing **Start** again retries them.
+Then press **Resume** to continue. "Set aside" chapters could not be finished; the reason is shown, the other
+chapters carry on, and pressing **Resume** retries them, reusing every picture that is already finished.
 
 ## Stop
 Press **Stop** or close the window. All work ends at once. Finished pictures and chapters are saved, and
-**Start** continues from there. At most the picture being drawn is lost.
+**Resume** continues from there with the same chapters and choices, even after you close and reopen the window. At most the picture being drawn is lost.
 
 ## Where the pages are
 **Open pages folder**, or `Library\<novel>\Webtoon\Part 01 (Chapters 1-10)\Chapter 0001\index.html`.
