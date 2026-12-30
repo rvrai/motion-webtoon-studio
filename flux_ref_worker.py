@@ -72,6 +72,12 @@ def motion_overlay(region,seed):
     im=im.filter(ImageFilter.GaussianBlur(1.4));canvas=Image.new('RGBA',(W,H));canvas.alpha_composite(im,(x,y))
     return png_bytes(canvas)
 
+DARKEST=45 # a lit figure standing in a black void measures 66-77; the bare void only 8-10
+def closest_light(im,light,limit):
+    """For a picture that missed its light on every try: lift the nearest one only gently, so it stays natural."""
+    try:return relight(im,light,limit)
+    except ValueError:return im if brightness(im)>light else im.convert('RGB').point([round(255*(v/255)**.7) for v in range(256)]*3)
+
 def relight(im,light,limit):
     """Lift a picture that is somewhat too dark for its location. Too bright means day replaced night, which
     darkening would only disguise, so that and anything far off is held."""
@@ -114,13 +120,16 @@ def render_request(req,project,scene_manifest,scene_digest,generator):
     if type(take)!=int or not 0<=take<=99:raise ValueError('Take must be 0-99')
     seed=int(sha(canonical([req['beat'],req['scene'],req['camera'],receipt]+([take] if take else [])))[:8],16)
     overlay=motion_overlay(scene.get('motion_region'),seed)
+    lit=max(light,DARKEST) if people else light;goal=lambda im:min(max(brightness(im),light),lit) # anywhere from the bare dark place up to a lit figure in it
     limit=MAX_LIGHT_SHIFT+(5 if req.get('mood')=='tense' else 0);tries=[] # tense art is meant to run darker
     for attempt in range(2):
         actual=generator(prompt,refs,(seed+attempt*1000003)%2**32)
         if not isinstance(actual,Image.Image) or actual.width<256 or actual.height<256 or actual.width>2048 or actual.height>2048:raise ValueError('Actual generated image missing or invalid')
-        if req['camera']=='close' or abs(brightness(actual)-light)<=limit:break
+        if req['camera']=='close' or abs(brightness(actual)-goal(actual))<=limit:break
         tries.append(actual)
-    else:actual=relight(min(tries,key=lambda im:abs(brightness(im)-light)),light,limit)
+    else:
+        best=min(tries,key=lambda im:abs(brightness(im)-goal(im)))
+        actual=closest_light(best,goal(best),limit) if req.get('any_light') is True else relight(best,goal(best),limit)
     # Preserve original generated aspect rather than stretching faces. Model is asked to render 512x640.
     if abs(actual.width/actual.height-W/H)>.03:raise ValueError('Generated aspect mismatch; hold, no distortive resize')
     actual=actual.convert('RGB').resize((W,H),Image.Resampling.LANCZOS);data=png_bytes(actual)

@@ -80,6 +80,65 @@ class Pipeline(unittest.TestCase):
             pipeline.draw_chapter(self.s, 1, 'http://127.0.0.1:9/render', manifest, digest, True)
         self.assertEqual(self.s.db.execute('SELECT state FROM chapters WHERE id=1').fetchone()[0], 'queued')
 
+    def test_light_that_never_matches_no_longer_costs_the_chapter(self):
+        self.design(); manifest, digest = pipeline.scene_manifest(self.s); asked = []
+        def worker(url, req, **k): asked.append(req.get('any_light', False)); return render_request(req, self.root, manifest, digest, lambda p, r, seed: Image.new('RGB', (512, 640), (250, 250, 250)))
+        with patch.object(local_engine, 'request_local_json', worker): self.assertEqual(pipeline.draw_chapter(self.s, 1, 'http://127.0.0.1:9/render', manifest, digest, True), 'done')
+        self.assertEqual(asked, [False, True])
+
+    def grow(self, name='Tavi', key='tavi'):
+        bible = json.loads((self.root / 'bible.json').read_text(encoding='utf-8')); bible['characters'][key] = {'name': name, **PERSON}; bible['locations'][key + '-home'] = {'name': key, 'description': 'a hut'}
+        atomic(self.root / 'bible.json', canonical(bible)); self.design()
+
+    def test_finished_pictures_survive_new_people_and_places(self):
+        atomic(self.root / 'storyboards/0001.json', canonical({'cast': ['mira'], 'scenes': [{**SCENE, 'direction': 'She waits 1.'}]}))
+        self.design(); self.draw([1], auto=False); self.assertEqual(len(self.asked), 1)
+        self.s.db.execute("UPDATE chapters SET state='queued',candidate_digest=NULL WHERE id=1"); self.grow() # stopped before the chapter was complete
+        self.assertEqual(self.draw([1]), ['done']); self.assertEqual(len(self.asked), 1)
+
+    def test_a_changed_place_is_drawn_again(self):
+        self.design(); self.draw([1], auto=False); self.s.db.execute("UPDATE chapters SET state='queued',candidate_digest=NULL WHERE id=1")
+        data = local_engine.png_bytes(Image.new('RGB', (512, 640), (80, 90, 100))); atomic(self.root / 'assets/scenes/hall-v1.png', data); m = pipeline.scene_manifest(self.s)[0]; m['scenes']['hall']['sha256'] = pipeline.sha(data); atomic(self.root / 'scenes.json', canonical(m))
+        self.draw([1]); self.assertEqual(len(self.asked), 2)
+
+    def test_two_people_with_one_name_get_different_names(self):
+        self.design(); self.grow('MIRA', 'mira-two'); names = [c['name'] for c in local_engine.identity(self.s)['characters'].values()]
+        self.assertEqual(sorted(names), ['MIRA 2', 'Mira']); self.assertEqual(json.loads((self.root / 'bible.json').read_text(encoding='utf-8'))['characters']['mira-two']['name'], 'MIRA 2')
+
+    def whole_run(self, draw):
+        self.design(); starts = []; events = []
+        def start(root, digest): starts.append(1); return object(), 'url'
+        self.s.close()
+        with patch.object(pipeline, 'start_worker', start), patch.object(pipeline, 'stop', lambda w: None), patch.object(pipeline, 'draw_chapter', draw), patch.object(pipeline, 'say', lambda e, **k: events.append((e, k))), patch.object(pipeline, 'PAUSE', 0):
+            try: code = pipeline.run(self.root, 1, 3, True, True)
+            finally: self.s = library.open_novel(self.root)
+        return code, len(starts), events
+
+    def test_picture_model_that_dies_is_started_again(self):
+        calls = []
+        def draw(s, n, *a):
+            calls.append(n)
+            if calls == [1]: raise ConnectionResetError('gone')
+            return 'done'
+        code, starts, events = self.whole_run(draw); self.assertEqual((code, starts, calls), (0, 2, [1, 1, 2, 3]))
+
+    def test_chapter_that_always_kills_the_model_is_set_aside(self):
+        def draw(s, n, *a):
+            if n == 1: raise ConnectionResetError('gone')
+            return 'done'
+        code, starts, events = self.whole_run(draw); self.assertEqual(code, 0); self.assertIn(('held', 1), [(e, k.get('chapter')) for e, k in events]); self.assertIn(('done', 3), [(e, k.get('chapter')) for e, k in events])
+        self.assertEqual(self.s.db.execute('SELECT state FROM chapters WHERE id=1').fetchone()[0], 'blocked')
+
+    def test_failed_step_is_tried_again_before_giving_up(self):
+        with patch.object(pipeline, 'PAUSE', 0), patch.object(pipeline, 'say', lambda *a, **k: None):
+            left = [RuntimeError('a'), RuntimeError('b')]
+            def flaky():
+                if left: raise left.pop()
+                return 7
+            self.assertEqual(pipeline.persist(flaky), 7)
+            def broken(): raise RuntimeError('always')
+            with self.assertRaisesRegex(RuntimeError, 'always'): pipeline.persist(broken)
+
     def test_work_list_skips_finished_chapters(self):
         self.design(); self.draw([1]); self.assertEqual(pipeline.todo(self.s, 1, 3), [2, 3]); self.assertEqual(pipeline.todo(self.s, 3, 99), [3])
 

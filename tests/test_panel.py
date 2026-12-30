@@ -60,6 +60,19 @@ class Panel(unittest.TestCase):
                 w = panel.Window(tk, ttk); w.window.update(); self.assertFalse(w.runner.running); self.assertEqual(w.items.get(0), 'Chapter 1 set aside: too dark'); self.assertEqual(str(w.halt['state']), 'disabled')
                 w.open_folder(); self.assertEqual(opened.call_args[0][0].resolve(), root.resolve()); w.close()
 
+    def test_resume_repeats_the_last_run_even_after_reopening(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from unittest.mock import patch
+        import panel
+        with tempfile.TemporaryDirectory() as t:
+            story = Path(t) / 'b.txt'; story.write_text('Chapter 1\nA cat sat.\n\nChapter 2\nA dog ran.\n', encoding='utf-8'); library.add_novel(Path(t) / 'Library', story, 'Book')
+            with patch.object(panel, 'LIBRARY', Path(t) / 'Library'), patch.object(panel, 'run_command', lambda *a: seen.append(a[1:]) or [sys.executable, '-c', 'import time;time.sleep(30)']):
+                seen = []; w = panel.Window(tk, ttk); self.assertEqual(str(w.more['state']), 'disabled')
+                w.first.set('2'); w.last.set('2'); w.auto.set(True); w.start(); self.assertEqual(str(w.more['state']), 'disabled'); w.stop(); self.assertEqual(str(w.more['state']), 'normal'); w.close()
+                w = panel.Window(tk, ttk); self.assertEqual((w.first.get(), w.last.get(), w.auto.get()), ('2', '2', True)); w.first.set('1'); w.resume(); w.stop(); w.close()
+                self.assertEqual(seen, [(2, 2, True, False)] * 2)
+
     def test_time_left_uses_measured_chapters_only(self):
         self.assertEqual(eta([], 5), ''); self.assertIn('10 h', eta([1200, 1200], 30))
 

@@ -66,6 +66,24 @@ class Planner(unittest.TestCase):
         _, after, added = plan_chapter(GROUPS, bible, Model({**NONE, 'characters': [{**PERSON, 'name': 'MIRA', 'appearance': 'blonde'}]}, ONE, TWO))
         self.assertEqual(json.dumps(after['characters'], sort_keys=True), before); self.assertEqual(added, {'characters': [], 'locations': []})
 
+    def test_someone_known_under_another_key_is_not_added_twice(self):
+        bible = self.start(); bible['characters']['boss'] = {**PERSON, 'name': 'Old policeman'}
+        _, after, added = plan_chapter(GROUPS, bible, Model({'characters': [{**PERSON, 'name': 'Old Policeman'}], 'locations': []}, ONE, TWO))
+        self.assertEqual(added['characters'], []); self.assertEqual(sorted(after['characters']), sorted(bible['characters']))
+
+    def test_name_without_a_leading_letter_still_gets_a_key(self):
+        found = {'characters': [{**PERSON, 'name': '3rd Guard'}, {**PERSON, 'name': '\u092e\u0940\u0930\u093e'}], 'locations': FOUND['locations']}
+        empty = {**ONE, 'characters': []}; bible = plan_chapter(GROUPS, new_bible(), Model(found, empty, {**empty, 'direction': 'Dust falls.'}))[1]
+        self.assertEqual(len(bible['characters']), 2); self.assertTrue(all(k[0].isalpha() and k.isascii() for k in bible['characters']))
+
+    def test_clothes_question_that_fails_keeps_the_old_clothes(self):
+        bad = {**RAGS, 'appearance': ''}; bible = self.start(); board, after, _ = plan_chapter(GROUPS, bible, Model(NONE, ONE, TWO, wears={'Mira': bad}))
+        self.assertEqual(len(board['scenes']), 2); self.assertEqual(sorted(after['characters']), sorted(bible['characters']))
+
+    def test_scene_that_cannot_be_planned_shows_its_place(self):
+        board = plan_chapter(GROUPS, new_bible(), Model(FOUND, ONE, 'x', 'x', 'x'))[0]
+        self.assertEqual((board['scenes'][1]['location'], board['scenes'][1]['characters']), ('steel-vault', [])); self.assertEqual(board['simplified'], [2]); self.assertIn('guard drew a blade', board['scenes'][1]['direction'])
+
     def test_new_outfit_keeps_the_person_and_lasts_into_later_chapters(self):
         dressed = {**ONE, 'characters': ['mira-prison-rags']}; board, bible, added = plan_chapter(GROUPS, self.start(), Model(NONE, dressed, TWO, wears={'Mira': RAGS}))
         self.assertEqual(added['characters'], ['mira-prison-rags']); new = bible['characters']['mira-prison-rags']; self.assertEqual((new['base'], new['hair'], new['name']), ('mira', '#16161b', 'Mira (prison rags)'))

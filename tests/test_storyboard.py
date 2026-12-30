@@ -92,7 +92,7 @@ class Storyboard(unittest.TestCase):
         req = {}
         with patch.object(local_engine, 'request_local_json', side_effect=lambda u, r, **k: req.update(r) or (_ for _ in ()).throw(ValueError('stop'))), self.assertRaises(ValueError):
             prepare_auto_chapter(self.s, 1, image_worker_url=URL, scene_manifest=self.manifest, scene_digest=self.digest)
-        atomic(self.s.root / 'cache/0001' / (sha(canonical([URL, req, self.digest])) + '.json'), b'{"schema":"broken"')
+        atomic(self.s.root / 'cache/0001' / (local_engine.picture_key(URL, req, self.manifest) + '.json'), b'{"schema":"broken"')
         self.assertEqual(len(self.draw()['pages']), 2)
 
     def test_storyboard_that_does_not_fit_is_refused_before_drawing(self):

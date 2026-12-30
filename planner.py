@@ -1,7 +1,7 @@
 """Plan a chapter's pictures with a local text model: who appears, where, and what each scene shows.
 The model never supplies story text. Its answers are schema-bound, checked here, and held if still wrong."""
 from __future__ import annotations
-import copy, difflib, json, re
+import copy, difflib, hashlib, json, re
 from mood import MOODS
 
 CAMERAS = ('wide', 'medium', 'close')
@@ -85,8 +85,8 @@ def color(x, *names):
 
 def key_for(name):
     key = slug(name)
-    if not re.fullmatch(r'[a-z][a-z0-9-]*', key): raise ValueError(f'{name} needs a name in letters')
-    return key
+    if not key: return 'name-' + hashlib.sha256(name.encode()).hexdigest()[:10] # a name in another script
+    return key if key[0].isalpha() else f'n-{key}'[:30].strip('-')
 
 
 HAIR = {'black': '#16161b', 'dark': '#1d1a1c', 'brown': '#5f4030', 'chestnut': '#6e4530', 'auburn': '#7a3f28', 'red': '#9c3b24', 'ginger': '#b05a2c', 'orange': '#c8692c', 'blonde': '#d9b870', 'blond': '#d9b870', 'golden': '#d9b060', 'grey': '#96969a', 'gray': '#96969a', 'silver': '#c4c6cc', 'white': '#e4e4e8', 'blue': '#33539c', 'purple': '#5b3f8c', 'pink': '#d884a8', 'green': '#3f7a4c'}
@@ -107,7 +107,7 @@ def merge_found(bible, found):
         out['locations'][key] = {'name': name, 'description': description}; added['locations'].append(key)
     for x in found['characters']:
         name = bounded(x['name'], 40, 'name'); key = key_for(name)
-        if key in out['characters']: continue # first design wins; later chapters may not redraw anyone
+        if key in out['characters'] or any(plain(v['name']) == plain(name) for v in out['characters'].values() if plain(name)): continue # first design wins; later chapters may not redraw anyone
         out['characters'][key] = {'name': name, 'appearance': sentences(x['appearance'], 280, 'appearance'), **color(x, 'hair', 'skin', 'clothing', 'accessory')}; person = out['characters'][key]; person['hair'] = hair_color(person['appearance']) or person['hair']; added['characters'].append(key)
     if not out['locations']: raise ValueError('name at least one location')
     return out, added
@@ -145,6 +145,12 @@ def check_scene(x, usable, earlier, last):
     if not direction: raise ValueError('direction needs a visible action')
     if not last and any(difflib.SequenceMatcher(None, plain(direction), plain(e)).ratio() > .75 for e in earlier): raise ValueError('direction is too similar to an earlier picture; show what is new in this scene')
     return {'location': x['location'], 'characters': who, 'camera': x['camera'], 'mood': x['mood'], 'direction': direction}
+
+
+def plain_scene(group, place):
+    """When no usable answer comes, show the place and what the book says there, without risking a wrong person."""
+    told = next((b['text'] for b in group['beats'] if b['speaker'] == 'narrator'), ''); told = re.sub(r'\s+', ' ', re.sub(r'"[^"]*"|“[^”]*”', '', told)).strip()
+    return {'location': place, 'characters': [], 'camera': 'wide', 'mood': 'calm', 'direction': told[:300] or 'The place is quiet.'}
 
 
 def speakers_schema(usable, count):
@@ -212,24 +218,29 @@ def plan_chapter(groups, bible, model):
                   f'evidence: copy the exact words from the story that mention clothes, armor or rags worn by {name}, or leave it empty if there are none. '
                   'changed: true only if those words clearly differ from the outfit until now, for example after waking in another world, body or time. label: two words for the new clothes, or a saved outfit they return to. '
                   'appearance: the same age, build, face and hair as until now, then the new clothes only, under 35 words. clothing: main color of the new clothes.')
-        new = ask(model, prompt, dress_schema(), lambda a, last: change_clothes(updated, k, a, text))
+        try: new = ask(model, prompt, dress_schema(), lambda a, last: change_clothes(updated, k, a, text))
+        except PlanError: new = None # keep the clothes they had
         if new: added['characters'].append(new)
     groups = split(updated['characters']); usable = relevant(updated, text)
     for kind in added:
         for k in added[kind]: usable[kind][k] = updated[kind][k]
-    cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()) or '- nobody'; places = '\n'.join(f'- {k}: {v["description"]}' for k, v in usable['locations'].items()); scenes = []
+    cast = '\n'.join(f'- {k}: {v["name"]}, {v["appearance"]}' for k, v in usable['characters'].items()) or '- nobody'; places = '\n'.join(f'- {k}: {v["description"]}' for k, v in usable['locations'].items()); scenes = []; simplified = []
     for g in groups:
         before = f'The story just before this scene (for understanding only): ...{words(groups[len(scenes) - 1])[-300:]}\nThat was in: {scenes[-1]["location"]}.\n' if scenes else ''
         tired = {scenes[-1]['camera']} if len(scenes) > 1 and scenes[-1]['camera'] == scenes[-2]['camera'] else set(); cameras = [c for c in CAMERAS if c not in tired]
         prompt = (RULES + f'Characters:\n{cast}\nLocations:\n{places}\n{before}<scene>\n{words(g)}\n</scene>\n'
                   'Plan one picture for this scene. direction: one sentence, under 35 words, showing the most striking moment that really happens in the scene text: who does what, pose, expression, important objects. If it is thoughts or explanation, show what is being described. '
                   'No spoken words. characters: at most 2, only those visible in this moment; use nobody when the picture shows only a place, crowd or object. camera: close for faces and feelings, medium for people acting or talking, wide for places and action; do not mention the camera in direction. mood: the feeling of the scene.')
-        scenes.append(ask(model, prompt, scene_schema(usable, cameras), lambda a, last: check_scene(a, usable, [x['direction'] for x in scenes], last)))
+        try: scenes.append(ask(model, prompt, scene_schema(usable, cameras), lambda a, last: check_scene(a, usable, [x['direction'] for x in scenes], last)))
+        except PlanError:
+            place = scenes[-1]['location'] if scenes else next((k for k in reversed(updated.get('recent', [])) if k in usable['locations']), None); simplified.append(len(scenes) + 1)
+            if not place or len(simplified) * 2 > len(groups): raise
+            scenes.append(plain_scene(g, place))
     for x, who in zip(scenes, name_speakers(groups, usable, model)): x['speakers'] = who
     used = list(dict.fromkeys(x['location'] for x in scenes)); updated['recent'] = [k for k in updated.get('recent', []) if k not in used][-10:] + used
     seen = updated.setdefault('seen', {})
     for k in (updated['characters'][c].get('base', c) for x in scenes for c in x['characters']): seen[k] = seen.get(k, 0) + 1
-    return {'scenes': scenes}, updated, added
+    return {'scenes': scenes, **({'simplified': simplified} if simplified else {})}, updated, added
 
 
 def local_model(folder, device='GPU'):

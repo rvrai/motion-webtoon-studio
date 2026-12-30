@@ -73,6 +73,24 @@ class FluxReferenceContract(unittest.TestCase):
   with Image.open(io.BytesIO(base64.b64decode(r['layers'][0]['png_base64']))) as im:self.assertEqual(im.getpixel((9,9)),(60,60,60))
  def test_light_that_never_matches_is_held(self):
   with self.assertRaisesRegex(ValueError,'light'):self.draw([140,150])
+ def test_closest_light_is_used_when_the_request_allows_any(self):
+  import io
+  r,seeds=self.draw([200,150],any_light=True);self.assertEqual(len(seeds),2)
+  with Image.open(io.BytesIO(base64.b64decode(r['layers'][0]['png_base64']))) as im:self.assertEqual(im.getpixel((9,9)),(150,150,150))
+ def test_people_lit_in_a_black_place_are_not_refused(self):
+  black=png_bytes(Image.new('RGB',(256,320),'#0A0A0A'));atomic(self.root/'assets'/'scene.png',black);self.scenes['scenes']['garden']['sha256']=sha(black);self.scene_digest=sha(canonical(self.scenes))
+  self.assertEqual(len(self.draw([77])[1]),1) # measured on a real figure standing in the void
+  with self.assertRaisesRegex(ValueError,'light'):self.draw([140,150])
+ def test_two_people_are_accepted_in_any_order(self):
+  from unittest.mock import patch
+  import local_engine
+  art={'characters':{'ana':{'name':'Ana','hair':'#222222','skin':'#AA8877','clothing':'#BB0000','accessory':'#999999'}}};folder=self.root/'art'
+  for v in ('front','side','back'):atomic(folder/f'ana-{v}.png',png_bytes(Image.new('RGB',(256,320),'#884422')))
+  chars=local_engine.extend_identity(self.s,art,folder)['characters']
+  def worker(url,req,**k):return render_request(json.loads(canonical(req)),self.root,self.scenes,self.scene_digest,lambda *a:Image.new('RGB',(512,640),'#336688'))
+  with patch.object(local_engine,'request_local_json',worker):
+   for cast in (['ana','mira'],['mira','ana']):
+    layers,_=provider_panel(self.s,'http://127.0.0.1:9/render',{'speaker':'narrator','text':'They wait.'},{'scene':'garden','camera':'wide'},chars,None,scene_manifest=self.scenes,scene_digest=self.scene_digest,cast=cast);self.assertEqual(set(layers[0][0]['character_refs']),{'ana','mira'})
  def test_matching_light_is_drawn_once_and_close_faces_are_exempt(self):
   self.assertEqual(len(self.draw([80])[1]),1);self.assertEqual(len(self.draw([140],camera='close')[1]),1)
  def test_dim_location_stays_dim_but_readable(self):

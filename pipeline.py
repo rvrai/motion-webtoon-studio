@@ -2,16 +2,16 @@
 Each stage is its own process, so the text and picture models are never in memory together. Every finished
 picture, plan and chapter is saved, so stopping at any moment loses at most the picture being drawn."""
 from __future__ import annotations
-import argparse, gc, json, shutil, socket, subprocess, sys, time
+import argparse, gc, http.client, json, shutil, socket, subprocess, sys, time
 from pathlib import Path
 import library
-from local_engine import SceneRefused, create_identity, extend_identity, lock_identity, png_bytes, prepare_auto_chapter
+from local_engine import SceneRefused, create_identity, distinct_names, extend_identity, lock_identity, png_bytes, prepare_auto_chapter
 from produce import load_bible, plan_chapters
 from studio import ac_connected, atomic, canonical, sha, utf8_console
 
 HERE = Path(__file__).resolve().parent
 ART_MODEL, TEXT_MODEL = HERE / 'models/FLUX.2-klein-4B-int4-ov', HERE / 'models/Qwen3-8B-int4-ov'
-BATCH, TAKES, MIN_DISK_GB, PORT = 5, 3, 5, 8766
+BATCH, TAKES, MIN_DISK_GB, PORT, PAUSE = 5, 3, 5, 8766, 10
 SHEET = 'Full-body character design, one figure standing straight, facing the viewer, whole body from head to feet visible, plain light grey background, full-color painted cel shading, crisp inked outlines, modern Korean action drama illustration, no text, no logos. '
 PLACE = 'Empty place, nobody present, highly detailed full-color painted background, cel shading, crisp inked outlines, cinematic light, strong perspective depth, no text, no signs. '
 SAME = 'The exact same character as in the picture, same face, hair, clothes and shoes, '
@@ -44,7 +44,12 @@ def undesigned(s):
 
 
 def approve_characters(s, ids):
-    bible = load_bible(s)['characters']; spec = {'characters': {k: bible[k] for k in ids}}; art = s.root / 'designs/pending'
+    whole = load_bible(s); taken = [c['name'] for c in read(s.root / 'assets/identity.json', {'characters': {}})['characters'].values()] if s.meta('identity_digest') else []
+    new = distinct_names({k: whole['characters'][k] for k in ids}, taken); changed = {k: v for k, v in new.items() if v != whole['characters'][k]}
+    if changed:
+        whole['characters'].update(changed); atomic(s.root / 'bible.json', canonical(whole))
+        for v in changed.values(): say('note', text=f"Two characters had the same name; the newer one is now {v['name']}")
+    bible = whole['characters']; spec = {'characters': {k: bible[k] for k in ids}}; art = s.root / 'designs/pending'
     if s.meta('identity_digest'): extend_identity(s, spec, art)
     else: create_identity(s, spec, art); lock_identity(s)
 
@@ -92,12 +97,16 @@ def draw_chapter(s, chapter, url, manifest, digest, auto):
     if row['state'] == 'done': return 'done'
     if not row['approved_digest'] and not row['candidate_digest']:
         s.unblock(chapter)
-        for attempt in range(TAKES):
+        failed = {} # tries per picture, so one stubborn picture cannot use up the others' chances
+        while True:
             try: prepare_auto_chapter(s, chapter, image_worker_url=url, scene_manifest=manifest, scene_digest=digest, image_timeout=300); break
             except SceneRefused as e:
-                if attempt == TAKES - 1: hold(e); return 'held'
-                path = s.root / 'storyboards' / f'{chapter:04}.json'; board = json.loads(path.read_text(encoding='utf-8')); scene = board['scenes'][e.scene - 1]
-                scene['take'] = (scene.get('take', 0) + 1) % 100; atomic(path, canonical(board)); say('note', text=f'Chapter {chapter}: {e}. Trying that picture again.')
+                failed[e.scene] = failed.get(e.scene, 0) + 1
+                path = s.root / 'storyboards' / f'{chapter:04}.json'; board = json.loads(path.read_text(encoding='utf-8')); scene = board['scenes'][e.scene - 1]; light = 'Panel light' in str(e) and not scene.get('any_light')
+                if failed[e.scene] >= TAKES and not light: hold(e); return 'held'
+                scene['take'] = (scene.get('take', 0) + 1) % 100
+                if light: scene['any_light'] = True # the strict tries failed: take the nearest picture rather than lose the chapter
+                atomic(path, canonical(board)); say('note', text=f"Chapter {chapter}, picture {e.scene}: " + ('the light did not match its place; using the closest picture' if light else f'{e}. Trying again'))
             except (ValueError, KeyError, TypeError) as e:
                 if look()['candidate_digest']: break # drawn and saved; it only lacks a reviewer
                 hold(e); return 'held'
@@ -137,11 +146,20 @@ def stage(*args):
     if p.wait(): raise RuntimeError(tail or f'The {args[0]} step stopped unexpectedly')
 
 
+def persist(job, tries=3):
+    """A step can fail for a passing reason, such as memory still held by another program. Try again before giving up."""
+    for n in range(1, tries + 1):
+        try: return job()
+        except RuntimeError as e:
+            if n == tries: raise
+            say('note', text=f'{e}. Trying again ({n + 1} of {tries})'); time.sleep(PAUSE * n)
+
+
 def start_worker(root, digest):
     port = PORT # finished pictures are saved under the worker's address, so keep the same one between runs
     with socket.socket() as k:
         try: k.bind(('127.0.0.1', port))
-        except OSError as e: raise RuntimeError(f'Another program is using port {port}. Close it, or another copy of this app, and press Start again') from e
+        except OSError as e: raise RuntimeError(f'Another program is using port {port}. Close it, or another copy of this app, and press Resume') from e
     log = open(root / 'picture-worker.log', 'w', encoding='utf-8')
     w = subprocess.Popen([sys.executable, str(HERE / 'flux_ref_worker.py'), '--project', str(root), '--model-dir', str(ART_MODEL), '--model-manifest', str(HERE / 'examples/flux-upstream-inventory.json'), '--scene-manifest', str(root / 'scenes.json'), '--scene-sha256', digest, '--device', 'GPU', '--port', str(port), '--enable-local-worker'], stdout=log, stderr=subprocess.STDOUT); log.close()
     end = time.time() + 400
@@ -179,19 +197,26 @@ def run(root, first, last, auto, allow_battery):
                 batch = work[i:i + BATCH]; why = guard(root, allow_battery)
                 if why: say('stopped', text=why); return 1
                 board = lambda n: s.root / 'storyboards' / f'{n:04}.json'
-                if any(not board(n).exists() for n in batch): say('stage', text=f'Planning chapters {batch[0]}-{batch[-1]}'); stage('plan', root, '--chapters', ','.join(map(str, batch)))
-                if any(undesigned(s)): stage('design', root, *flag)
+                if any(not board(n).exists() for n in batch): say('stage', text=f'Planning chapters {batch[0]}-{batch[-1]}'); persist(lambda: stage('plan', root, '--chapters', ','.join(map(str, batch))))
+                if any(undesigned(s)): persist(lambda: stage('design', root, *flag))
                 people = undesigned(s)[0]
                 if people: say('review', characters=people, text='New characters are waiting for your approval'); return 0
                 ready = [n for n in batch if board(n).exists()]; manifest, digest = scene_manifest(s); waiting = []
                 if not ready: continue
-                say('stage', text='Starting the picture model'); w, url = start_worker(root, digest)
+                say('stage', text='Starting the picture model'); w, url = persist(lambda: start_worker(root, digest))
                 try:
                     for n in ready:
                         why = guard(root, allow_battery)
                         if why: say('stopped', text=why); return 1
                         say('chapter', chapter=n, pictures=len(json.loads(board(n).read_text(encoding='utf-8'))['scenes'])); t = time.time()
-                        result = draw_chapter(s, n, url, manifest, digest, auto); say(result, chapter=n, seconds=round(time.time() - t))
+                        for turn in range(1, TAKES + 1):
+                            try: result = draw_chapter(s, n, url, manifest, digest, auto); break
+                            except (OSError, http.client.HTTPException) as e: # the picture model died or hung; finished pictures are saved
+                                stop(w)
+                                if turn == TAKES: s.db.execute("UPDATE chapters SET state='blocked',reason=? WHERE id=? AND state!='done'", (f'The picture model kept stopping: {e}'[:500], n)); result = 'held'
+                                else: say('note', text=f'The picture model stopped ({e}). Starting it again')
+                                w, url = persist(lambda: start_worker(root, digest))
+                        say(result, chapter=n, seconds=round(time.time() - t))
                         if result == 'review': waiting.append(n)
                         for k in library.publish(s): say('published', chapter=k)
                 finally: stop(w)

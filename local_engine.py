@@ -73,6 +73,15 @@ def validate_identity_spec(spec):
     names=[c['name'].casefold() for c in spec['characters'].values()]
     if len(names)!=len(set(names)):raise ValueError('Character names must be unique')
 
+def distinct_names(new,taken):
+    """Give a newcomer who shares a name a number at the end, so two people are never confused."""
+    used={n.casefold() for n in taken};out={}
+    for cid,c in new.items():
+        name=c['name'];n=1
+        while name.casefold() in used:n+=1;name=f"{c['name'][:46]} {n}"
+        used.add(name.casefold());out[cid]={**c,'name':name}
+    return out
+
 def supplied_views(spec,folder):
     """Load <id>-front/side/back.png art; every view must exist before anything is written."""
     Image,_,_,_=pillow();art={}
@@ -270,16 +279,33 @@ def panel_layer(s,scene,beat,panel,characters,source_hash,prior_subject):
         prop=Image.new('RGBA',(W,H));d=Draw.Draw(prop);d.ellipse((535,530,650,645),fill=(255,212,117,92));d.rounded_rectangle((565,555,620,627),8,fill=(250,191,80),outline=(57,48,67),width=5);d.arc((572,532,614,562),180,360,fill=(57,48,67),width=5);save(prop,'prop',type='accessory',layer={'motion':'glow','alt':'Glowing lantern'})
     return layers,(chosen[-1] if chosen else prior_subject)
 
+def picture_key(url,req,scene_manifest):
+    """Only what this one picture shows. New characters or places elsewhere must not throw finished pictures away."""
+    place=(scene_manifest or {}).get('scenes',{}).get(req['scene'])
+    return sha(canonical([url,{k:v for k,v in req.items() if k!='identity_digest'},place]))
+
+def carried_over(res,identity_digest,scene_digest):
+    """A saved picture drawn before the cast or place list grew, recorded against today's lists. Its own receipt must still
+    be intact, and the caller still compares every person and place it used with the approved ones."""
+    try:
+        old=res['provenance'];fields=('model','revision','references','scene_manifest','identity_digest');layer=res['layers'][0]
+        if sha(canonical({k:old[k] for k in fields}))!=old['reference_receipt'] or layer['reference_receipt']!=old['reference_receipt'] or res['identity_digest']!=old['identity_digest']:return None
+        new={**old,'scene_manifest':scene_digest,'identity_digest':identity_digest};new['reference_receipt']=sha(canonical({k:new[k] for k in fields}))
+        return {**res,'identity_digest':identity_digest,'provenance':new,'layers':[{**layer,'reference_receipt':new['reference_receipt']},*res['layers'][1:]]}
+    except (KeyError,TypeError,IndexError):return None
+
 def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=None,scene_digest=None,context='',mood='calm',cast=None,chapter=0):
     Image,_,_,_=pillow();body=beat['text'];subjects=[beat['speaker']] if beat['speaker']!='narrator' else [k for k,c in characters.items() if mentions(body,c['name'])]
     if not subjects and prior:subjects=[prior]
     subjects=(subjects if cast is None else cast)[:2]
     req={'schema':'motion-webtoon-image-v1','width':W,'height':H,'scene':panel['scene'],'camera':panel['camera'],'beat':body,'speaker':beat['speaker'],'context':context,'mood':mood,'identity_digest':s.meta('identity_digest'),'subjects':{cid:characters[cid] for cid in subjects},'project_asset_root':str(s.root/'assets'),'rules':['No text or watermark','Preserve approved character identity, clothing, accessories, chronology','Return background and independently compositable character layers OR one reference-conditioned composite with exact subject versions; written dialogue is added by reader']}
     if panel.get('take'):req['take']=panel['take']
+    if panel.get('any_light'):req['any_light']=True
     # Keep each finished picture until its chapter is approved: interruptions and single-page redraws reuse the rest.
-    saved=s.root/'cache'/f'{chapter:04}'/(sha(canonical([url,req,scene_digest]))+'.json')
+    saved=s.root/'cache'/f'{chapter:04}'/(picture_key(url,req,scene_manifest)+'.json')
     try:res=json.loads(saved.read_text(encoding='utf-8'))
     except (OSError,ValueError):res=None
+    if isinstance(res,dict) and res.get('provenance'):res=carried_over(res,s.meta('identity_digest'),scene_digest)
     fresh=not isinstance(res,dict)
     if fresh:res=request_local_json(url,req,timeout=timeout,max_response=12*1024*1024)
     if res.get('schema')!='motion-webtoon-image-v1' or res.get('identity_digest')!=s.meta('identity_digest') or not isinstance(res.get('layers'),list) or not 1<=len(res['layers'])<=6:raise ValueError('Invalid provider image response/provenance')
@@ -303,7 +329,7 @@ def provider_panel(s,url,beat,panel,characters,prior,timeout=120,scene_manifest=
             provenance=res.get('provenance')
             if not isinstance(provenance,dict) or provenance.get('identity_digest')!=s.meta('identity_digest') or provenance.get('reference_receipt')!=item['reference_receipt'] or provenance.get('visual_qa_required') is not True:raise ValueError('Composite reference provenance mismatch')
             reference_rows=provenance.get('references')
-            expected_refs=[{'character_id':cid,'version':characters[cid]['version'],'views':[characters[cid][v]['sha256'] for v in ('front','side','back')]} for cid in subjects]
+            expected_refs=[{'character_id':cid,'version':characters[cid]['version'],'views':[characters[cid][v]['sha256'] for v in ('front','side','back')]} for cid in sorted(subjects)] # requests are sent with sorted keys, so the worker lists people in that order
             if not isinstance(reference_rows,list) or len(reference_rows)!=len(expected_refs)+1 or reference_rows[:-1]!=expected_refs:raise ValueError('Reference provenance changed approved identities')
             scene_row=reference_rows[-1]
             if not isinstance(scene_row,dict) or scene_row.get('scene')!=panel['scene'] or not isinstance(scene_row.get('version'),str) or not re.fullmatch(r'[0-9a-f]{64}',scene_row.get('sha256','')):raise ValueError('Missing exact scene reference provenance')
@@ -395,7 +421,7 @@ def read_storyboard(s,chapter,count,characters,scene_manifest):
     board=json.loads(path.read_text(encoding='utf-8'));scenes=board.get('scenes') if isinstance(board,dict) else None;places=(scene_manifest or {}).get('scenes',{})
     if not isinstance(scenes,list) or len(scenes)!=count:raise ValueError(f'Storyboard for chapter {chapter} needs exactly {count} scenes')
     for i,x in enumerate(scenes,1):
-        if not isinstance(x,dict) or set(x)-{'take','speakers'}!={'location','characters','direction','camera','mood'} or type(x.get('take',0))!=int or not 0<=x.get('take',0)<=99:raise ValueError(f'Storyboard scene {i} needs location, characters, direction, camera and mood')
+        if not isinstance(x,dict) or set(x)-{'take','speakers','any_light'}!={'location','characters','direction','camera','mood'} or type(x.get('take',0))!=int or not 0<=x.get('take',0)<=99:raise ValueError(f'Storyboard scene {i} needs location, characters, direction, camera and mood')
         if x['location'] not in places:raise ValueError(f'Storyboard scene {i}: unknown location')
         if not isinstance(x['characters'],list) or len(x['characters'])>2 or len(set(x['characters']))!=len(x['characters']) or any(c not in characters for c in x['characters']):raise ValueError(f'Storyboard scene {i}: use up to 2 known characters')
         if x['camera'] not in CAMERAS or x['mood'] not in MOODS:raise ValueError(f'Storyboard scene {i}: unknown camera or mood')
@@ -443,7 +469,7 @@ def _prepare_auto_chapter(s,chapter,token,worker_url=None,layout=None,calibratio
             jobs=[({**panels[g['at']],'camera':g['camera']},g['key'],g['mood'],g['beats']) for g in group_scenes(beats,int(s.meta('scenes_per_chapter')))]
         else:jobs=[(panel,{'speaker':'narrator','text':'Someone is speaking.'} if beat['speaker']=='voice' else beat,mood,[beat]) for panel,beat,mood in zip(panels,beats,moods_for(beats))]
         board=read_storyboard(s,chapter,len(jobs),characters,scene_manifest) if image_worker_url else None
-        if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera'],'take':x.get('take',0)},{'speaker':'narrator','text':x['direction']},x['mood'],spoken_by(job[3],x.get('speakers')),x['characters']) for job,x in zip(jobs,board)]
+        if board:jobs=[({**job[0],'scene':x['location'],'camera':x['camera'],'take':x.get('take',0),'any_light':x.get('any_light') is True},{'speaker':'narrator','text':x['direction']},x['mood'],spoken_by(job[3],x.get('speakers')),x['characters']) for job,x in zip(jobs,board)]
         else:jobs=[(*job,None) for job in jobs]
         for number,(panel,beat,mood,dialogue,cast) in enumerate(jobs,1):
             design_refresh(s,token,seconds=max(300,image_timeout+120))

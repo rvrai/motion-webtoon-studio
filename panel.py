@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections, json, os, queue, subprocess, sys, threading, time
 from pathlib import Path
 import library, pipeline
+from studio import atomic, canonical
 
 HERE = Path(__file__).resolve().parent
 LIBRARY = HERE / 'Library'
@@ -63,6 +64,11 @@ def run_command(root, first, last, auto, battery):
     return [python(), str(HERE / 'pipeline.py'), 'run', str(root), '--first', str(first), '--last', str(last)] + ['--auto'] * auto + ['--allow-battery'] * battery
 
 
+def last_run(root):
+    try: x = json.loads((Path(root) / 'last-run.json').read_text(encoding='utf-8')); return int(x['first']), int(x['last']), x['auto'] is True, x['battery'] is True
+    except (OSError, ValueError, KeyError, TypeError): return None
+
+
 def novels(folder): return sorted(p.parent.name for p in Path(folder).glob('*/checkpoint.sqlite3'))
 
 
@@ -90,13 +96,13 @@ class Window:
         ttk.Style().configure('.', font=('Segoe UI', 10)); ttk.Style().configure('Big.TButton', font=('Segoe UI', 12, 'bold'), padding=10)
         f = ttk.Frame(w, padding=14); f.pack(fill='both', expand=True)
         a = ttk.LabelFrame(f, text='1  Novel', padding=10); a.pack(fill='x')
-        self.novel = tk.StringVar(); self.pick = ttk.Combobox(a, textvariable=self.novel, state='readonly', width=48); self.pick.pack(side='left'); self.pick.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        self.novel = tk.StringVar(); self.pick = ttk.Combobox(a, textvariable=self.novel, state='readonly', width=48); self.pick.pack(side='left'); self.pick.bind('<<ComboboxSelected>>', lambda e: (self.recall(), self.refresh()))
         self.add_button = ttk.Button(a, text='Add novel...', command=self.add); self.add_button.pack(side='left', padx=8); ttk.Button(a, text='Open pages folder', command=self.open_folder).pack(side='left')
         b = ttk.LabelFrame(f, text='2  Chapters', padding=10); b.pack(fill='x', pady=10); self.first, self.last = tk.StringVar(value='1'), tk.StringVar(value='10')
         for text, var in (('From', self.first), ('to', self.last)): ttk.Label(b, text=text).pack(side='left'); ttk.Spinbox(b, from_=1, to=1017, width=6, textvariable=var).pack(side='left', padx=6)
         self.auto, self.battery = tk.BooleanVar(), tk.BooleanVar(); ttk.Checkbutton(b, text='Finish without my review', variable=self.auto).pack(side='left', padx=14); ttk.Checkbutton(b, text='Allow on battery', variable=self.battery).pack(side='left')
         c = ttk.LabelFrame(f, text='3  Work', padding=10); c.pack(fill='x'); row = ttk.Frame(c); row.pack(fill='x')
-        self.go = ttk.Button(row, text='Start', style='Big.TButton', command=self.start); self.go.pack(side='left'); self.halt = ttk.Button(row, text='Stop', style='Big.TButton', command=self.stop, state='disabled'); self.halt.pack(side='left', padx=8)
+        self.go = ttk.Button(row, text='Start', style='Big.TButton', command=self.start); self.go.pack(side='left'); self.more = ttk.Button(row, text='Resume', style='Big.TButton', command=self.resume, state='disabled'); self.more.pack(side='left', padx=(8, 0)); self.halt = ttk.Button(row, text='Stop', style='Big.TButton', command=self.stop, state='disabled'); self.halt.pack(side='left', padx=8)
         self.state = tk.StringVar(value='Not running'); ttk.Label(row, textvariable=self.state, wraplength=520, font=('Segoe UI', 11)).pack(side='left', padx=10)
         self.bar = ttk.Progressbar(c, maximum=100); self.bar.pack(fill='x', pady=(10, 4)); self.count = tk.StringVar(); ttk.Label(c, textvariable=self.count).pack(anchor='w')
         d = ttk.LabelFrame(f, text='4  Needs you', padding=10); d.pack(fill='both', expand=True, pady=10); self.items = tk.Listbox(d, height=6, font=('Segoe UI', 10), activestyle='none'); self.items.pack(fill='both', expand=True); self.items.bind('<Double-1>', lambda e: self.look()); self.items.bind('<<ListboxSelect>>', lambda e: self.buttons()); self.rows = []
@@ -113,7 +119,12 @@ class Window:
     def fail(self, e): self.note(f'Problem: {e}'); self.box.showerror('Motion Webtoon Studio', str(e))
 
     def reload(self, choose=None):
-        names = novels(LIBRARY); self.pick['values'] = names; self.novel.set(choose or (self.novel.get() if self.novel.get() in names else names[0] if names else '')); self.refresh()
+        names = novels(LIBRARY); self.pick['values'] = names; self.novel.set(choose or (self.novel.get() if self.novel.get() in names else names[0] if names else '')); self.recall(); self.refresh()
+
+    def recall(self):
+        """Show the range and choices of this novel's last run."""
+        x = last_run(self.root) if self.novel.get() else None
+        if x: self.first.set(str(x[0])); self.last.set(str(x[1])); self.auto.set(x[2]); self.battery.set(x[3])
 
     def refresh(self):
         self.checked = time.time()
@@ -138,7 +149,7 @@ class Window:
 
     def buttons(self):
         r = self.chosen(); free = not self.runner.running and not self.busy; on = lambda x: 'normal' if x else 'disabled'
-        self.go['state'] = self.add_button['state'] = on(free); self.pick['state'] = 'readonly' if free else 'disabled'; self.halt['state'] = on(self.runner.running)
+        self.more['state'] = on(free and self.novel.get() and last_run(self.root)); self.go['state'] = self.add_button['state'] = on(free); self.pick['state'] = 'readonly' if free else 'disabled'; self.halt['state'] = on(self.runner.running)
         self.acts['look']['state'] = on(r and r[0] != 'held' and not self.busy); self.acts['yes']['state'] = on(r and r[0] != 'held' and free); self.acts['no']['state'] = on(r and r[0] != 'held' and free)
 
     def background(self, text, job, after=lambda x: None):
@@ -166,16 +177,21 @@ class Window:
     def open_folder(self):
         if self.novel.get(): folder = self.root / 'Webtoon'; os.startfile(folder if folder.exists() else self.root)
 
-    def start(self):
+    def resume(self):
+        """Carry on with the last run. Finished chapters and saved pictures are kept; set-aside chapters get another chance."""
+        self.recall(); self.start('Resumed')
+
+    def start(self, word='Started'):
         try:
             if not self.novel.get(): raise ValueError('Add a novel first')
             try: a, b = int(self.first.get()), int(self.last.get())
             except ValueError: raise ValueError('Chapter numbers must be whole numbers') from None
             if not 1 <= a <= b: raise ValueError('The first chapter must come before the last')
-            self.times.clear(); self.now = None; self.runner.start(run_command(self.root, a, b, self.auto.get(), self.battery.get())); self.state.set('Starting...'); self.note(f'Started chapters {a} to {b}'); self.buttons()
+            choices = a, b, self.auto.get(), self.battery.get(); self.times.clear(); self.now = None; self.runner.start(run_command(self.root, *choices)); atomic(self.root / 'last-run.json', canonical(dict(zip(('first', 'last', 'auto', 'battery'), choices))))
+            self.state.set('Starting...'); self.note(f'{word} chapters {a} to {b}'); self.buttons()
         except (OSError, ValueError) as e: self.fail(e)
 
-    def stop(self): self.runner.stop(); self.now = None; self.state.set('Stopped. Finished work is saved; press Start to continue.'); self.note('Stopped'); self.refresh()
+    def stop(self): self.runner.stop(); self.now = None; self.state.set('Stopped. Finished work is saved; press Resume to continue.'); self.note('Stopped'); self.refresh()
 
     def look(self):
         r = self.chosen()
@@ -192,17 +208,17 @@ class Window:
 
     def approve(self):
         r = self.chosen()
-        if r: self.background('Saving your approval...', self.with_novel(lambda s: pipeline.approve_characters(s, [r[1]]) if r[0] == 'person' else library.approve_chapter(s, r[1])), lambda x: self.note(f'Approved {r[1]}. Press Start to continue.'))
+        if r: self.background('Saving your approval...', self.with_novel(lambda s: pipeline.approve_characters(s, [r[1]]) if r[0] == 'person' else library.approve_chapter(s, r[1])), lambda x: self.note(f'Approved {r[1]}. Press Resume to continue.'))
 
     def redraw(self):
         r = self.chosen()
         if not r: return
-        if r[0] == 'person': self.background('Clearing that design...', self.with_novel(lambda s: pipeline.redesign(s, r[1])), lambda x: self.note(f'{r[1]} will be designed again. Press Start.')); return
+        if r[0] == 'person': self.background('Clearing that design...', self.with_novel(lambda s: pipeline.redesign(s, r[1])), lambda x: self.note(f'{r[1]} will be designed again. Press Resume.')); return
         page = self.ask.askinteger('Redraw a page', f'Which page of chapter {r[1]} should be redrawn?', minvalue=1, maxvalue=99)
         if not page: return
         words = self.ask.askstring('Redraw a page', 'Describe the picture you want (leave empty to try the same scene again):') or None
         if words is not None and len(words) > 500: self.fail('Keep the description under 500 characters'); return
-        self.background('Preparing the redraw...', self.with_novel(lambda s: library.redraw(s, r[1], {page: words})), lambda x: self.note(f'Chapter {r[1]} page {page} will be redrawn. Press Start.'))
+        self.background('Preparing the redraw...', self.with_novel(lambda s: library.redraw(s, r[1], {page: words})), lambda x: self.note(f'Chapter {r[1]} page {page} will be redrawn. Press Resume.'))
 
     def handle(self, e):
         kind = e['event']; n = e.get('chapter')
@@ -215,7 +231,7 @@ class Window:
         elif kind in ('review', 'stopped', 'finished') and 'text' in e: self.now = None; self.state.set(e['text']); self.note(e['text'])
         elif kind == 'exit':
             self.now = None
-            if e['code'] == 2 or e['code'] and e['text']: self.state.set('Stopped by a problem: ' + (e['text'] or 'see the messages below'))
+            if e['code'] == 2 or e['code'] and e['text']: self.state.set('Stopped by a problem: ' + (e['text'] or 'see the messages below') + '. Press Resume to continue.')
             self.refresh()
 
     def tick(self):
