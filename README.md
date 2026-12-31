@@ -44,3 +44,13 @@ Sources and licences: [docs/licenses/MODELS.md](docs/licenses/MODELS.md). More: 
 
 ## License
 The project's original software source code and associated project documentation are available under the [MIT License](LICENSE). Third-party models, dependencies, and their notices remain governed by their own licenses; see [model licenses](docs/licenses/MODELS.md). Sample preview artwork and media are not covered by this software license. Import only books and reference material that you own, have permission to use, or that are in the public domain.
+
+## Help Us Build New
+
+If you found this project useful, you can buy me a coffee via UPI (India). It is completely optional; access to the project does not depend on contributing.
+
+<img src=".github/upi-support.png" width="180" height="180" alt="UPI payment QR for voluntary support" />
+
+**UPI ID:** `rvrai1998@oksbi` · **Recipient:** RAJ VAIBHAV RAI
+
+Choose any amount and verify the recipient name in your UPI app before paying. [Support page](https://vedzora.com/#support).
