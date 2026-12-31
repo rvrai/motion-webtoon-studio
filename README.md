@@ -4,7 +4,7 @@ Turns a light novel (EPUB, PDF or text) into a vertical-scroll webtoon with movi
 Speech is in bubbles inside the picture next to the speaker; narration is below it. Each novel gets its own folder,
 in parts of 10-20 chapters. Nothing is uploaded, and nothing runs unless you start it.
 
-**Private project, early version.** See "Known limits".
+**Public experimental project, early version.** See "Known limits".
 
 ## Install
 Needs Windows 11, Python 3.12, about 32 GB of memory, an Intel GPU, and 20 GB of free disk for setup.
@@ -41,3 +41,6 @@ Sources and licences: [docs/licenses/MODELS.md](docs/licenses/MODELS.md). More: 
 - Small drawing slips happen (clothes, props). Use **Redraw...** for a page.
 - Hindi text in GIFs, novels over 1,017 chapters, an installer/uninstaller and start-at-login are not done.
 - Books and finished pages stay in `Library\`, which is never committed.
+
+## License
+The project's original software source code and associated project documentation are available under the [MIT License](LICENSE). Third-party models, dependencies, and their notices remain governed by their own licenses; see [model licenses](docs/licenses/MODELS.md). Sample preview artwork and media are not covered by this software license. Import only books and reference material that you own, have permission to use, or that are in the public domain.
